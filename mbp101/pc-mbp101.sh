@@ -639,6 +639,18 @@ tune_cpu_and_igpu_thermals() {
                     ;;
             esac
         done
+        # Keep internal USB 2.0 hubs (0424/0a5c) & Apple bcm5974 trackpad/BT (05ac) out of USB autosuspend
+        # on battery so cursor motion never stalls on USB hub resume.
+        for udev in "$SYSFS"/bus/usb/devices/*; do
+            [ -f "$udev/idVendor" ] && [ -w "$udev/power/control" ] || continue
+            uv=$(read_trimmed "$udev/idVendor" 2>/dev/null || echo "")
+            ub=$(read_trimmed "$udev/bDeviceClass" 2>/dev/null || echo "")
+            case "$uv:$ub" in
+                05ac:*|0a5c:*|0424:*|*:09)
+                    echo on > "$udev/power/control" 2>/dev/null || true
+                    ;;
+            esac
+        done
         if [ "$profile" = "performance" ] && [ -w "$SYSFS/module/snd_hda_intel/parameters/power_save" ]; then
             echo 0 > "$SYSFS/module/snd_hda_intel/parameters/power_save" 2>/dev/null || true
         fi

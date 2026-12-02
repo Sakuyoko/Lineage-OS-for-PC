@@ -118,6 +118,9 @@ def collect_mbp101_entries(repo_root=REPO_ROOT, smc_bin=None, mixer_bin=None, b4
         (repo_root / "input/Vendor_05ac_Product_0262.idc", "system/usr/idc/Vendor_05ac_Product_0262.idc"),
         (repo_root / "input/Vendor_05ac_Product_0263.idc", "system/usr/idc/Vendor_05ac_Product_0263.idc"),
         (repo_root / "input/Vendor_05ac_Product_0264.idc", "system/usr/idc/Vendor_05ac_Product_0264.idc"),
+        (repo_root / "input/Vendor_05ac_Product_0262.idc", "system/vendor/usr/idc/Vendor_05ac_Product_0262.idc"),
+        (repo_root / "input/Vendor_05ac_Product_0263.idc", "system/vendor/usr/idc/Vendor_05ac_Product_0263.idc"),
+        (repo_root / "input/Vendor_05ac_Product_0264.idc", "system/vendor/usr/idc/Vendor_05ac_Product_0264.idc"),
     ]
     if include_ueventd and (repo_root / "rootdir/ueventd.rc").is_file():
         entries.append((repo_root / "rootdir/ueventd.rc", "system/vendor/etc/ueventd.rc"))
