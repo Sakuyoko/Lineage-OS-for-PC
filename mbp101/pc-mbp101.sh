@@ -269,15 +269,20 @@ disable_nvidia_audio_functions() {
 
 isolate_nvidia_drm_nodes() {
     # $1 = NVIDIA PCI sysfs directory
+    # Move NVIDIA's cardX / renderDX out of /dev/dri/{card*,renderD*} glob patterns in addition
+    # to chmod 0000: minigbm_gbm_mesa globs /dev/dri/renderD* and keeps the LAST accessible node,
+    # and CAP_DAC_OVERRIDE daemons bypass chmod 0000 if the renderD* filename still matches.
     nv_card=$(find_pci_drm_card "$1" || true)
     nv_render=$(find_pci_render_node "$1" || true)
     if [ -n "$nv_card" ] && [ -e "$DEVFS/dri/$nv_card" ]; then
         chmod 0000 "$DEVFS/dri/$nv_card" 2>/dev/null || true
-        log "isolated $DEVFS/dri/$nv_card (0000)"
+        mv -f "$DEVFS/dri/$nv_card" "$DEVFS/dri/.isolated_$nv_card" 2>/dev/null || true
+        log "isolated $DEVFS/dri/$nv_card -> .isolated_$nv_card"
     fi
     if [ -n "$nv_render" ] && [ -e "$DEVFS/dri/$nv_render" ]; then
         chmod 0000 "$DEVFS/dri/$nv_render" 2>/dev/null || true
-        log "isolated $DEVFS/dri/$nv_render (0000)"
+        mv -f "$DEVFS/dri/$nv_render" "$DEVFS/dri/.isolated_$nv_render" 2>/dev/null || true
+        log "isolated $DEVFS/dri/$nv_render -> .isolated_$nv_render"
     fi
 }
 
@@ -498,27 +503,37 @@ tune_keyboard_and_leds() {
 }
 
 tune_cpu_and_igpu_thermals() {
+    # Expose all 3 power profiles + charge limit to Settings > System > Power on Ivy Bridge
+    # (whose CPU uses energy_perf_bias rather than Skylake+ HWP energy_performance_preference).
+    prop_set vendor.pc.power.profiles "balanced,saving,performance"
+    prop_set vendor.pc.power.charge_limit 1
+
     profile=$(prop_get persist.sys.pc.power.profile balanced)
     turbo_pref=$(prop_get persist.sys.pc.power.turbo "")
 
-    # Never set scaling_governor=powersave on Ivy Bridge intel_cpufreq (passive intel_pstate):
-    # powersave pins 800 MHz there instead of scaling. Keep schedutil (or performance).
+    # With GT 650M powered off via apple-gmux, the dual-fan 45W heatsink has ample thermal
+    # headroom for full Core i7 Turbo (3.4-3.7 GHz) + full Intel HD 4000 RP0 clock (1150-1250 MHz)
+    # to drive the 2880x1800 Retina panel smoothly at 60 fps.
+    # Never set scaling_governor=powersave on Ivy Bridge intel_cpufreq (pins 800 MHz).
     target_gov="schedutil"
-    target_epb="8"
-    default_no_turbo="1"
-    igpu_cap_mhz="850"
+    target_epb="4"
+    default_no_turbo="0"
+    igpu_cap_mhz=""
+    igpu_raise_min="0"
     case "$profile" in
         performance)
             target_gov="performance"
-            target_epb="4"
+            target_epb="0"
             default_no_turbo="0"
             igpu_cap_mhz=""
+            igpu_raise_min="1"
             ;;
         saving)
             target_gov="schedutil"
             target_epb="15"
             default_no_turbo="1"
             igpu_cap_mhz="800"
+            igpu_raise_min="0"
             ;;
     esac
 
@@ -540,16 +555,23 @@ tune_cpu_and_igpu_thermals() {
         echo "$default_no_turbo" > "$SYSFS/devices/system/cpu/intel_pstate/no_turbo" 2>/dev/null || true
     fi
 
-    # Cap Intel HD 4000 boost/max clock in balanced/saving so it shares the 45W package budget quietly.
+    # Unlock full Intel HD 4000 RP0 max & boost clock in balanced/performance (cap only in saving).
     for card in "$SYSFS"/class/drm/card[0-9]*; do
         [ -f "$card/gt_max_freq_mhz" ] || continue
         [ "$(read_trimmed "$card/device/vendor" 2>/dev/null)" = "0x8086" ] || continue
         rp0=$(read_trimmed "$card/gt_RP0_freq_mhz" 2>/dev/null || echo "")
+        rp1=$(read_trimmed "$card/gt_RP1_freq_mhz" 2>/dev/null || echo "")
+        rpn=$(read_trimmed "$card/gt_RPn_freq_mhz" 2>/dev/null || echo "")
         target_mhz="$igpu_cap_mhz"
         [ -z "$target_mhz" ] && target_mhz="$rp0"
         if [ -n "$target_mhz" ]; then
             [ -w "$card/gt_max_freq_mhz" ] && echo "$target_mhz" > "$card/gt_max_freq_mhz" 2>/dev/null || true
             [ -w "$card/gt_boost_freq_mhz" ] && echo "$target_mhz" > "$card/gt_boost_freq_mhz" 2>/dev/null || true
+        fi
+        if [ "$igpu_raise_min" = "1" ] && [ -n "$rp1" ] && [ -w "$card/gt_min_freq_mhz" ]; then
+            echo "$rp1" > "$card/gt_min_freq_mhz" 2>/dev/null || true
+        elif [ -n "$rpn" ] && [ -w "$card/gt_min_freq_mhz" ]; then
+            echo "$rpn" > "$card/gt_min_freq_mhz" 2>/dev/null || true
         fi
     done
 }
@@ -608,6 +630,21 @@ do_post_boot() {
     tune_keyboard_and_leds
     tune_cpu_and_igpu_thermals
     tune_memory_and_ssd
+
+    # Default to light C-states on Ivy Bridge if unset, avoiding deep C7 wake latency during 60Hz VSync.
+    cur_cstates=$(prop_get persist.sys.pc.power.cstates "")
+    if [ -z "$cur_cstates" ]; then
+        prop_set persist.sys.pc.power.cstates light
+    fi
+
+    # Snappier 0.5x window/transition/animator scales once on first boot unless already customized.
+    if [ -z "${MBP_SYSFS:-}" ] && [ "$(prop_get persist.vendor.pc.mbp.ui_tuned 0)" != "1" ] && \
+       [ -x /system/bin/settings ]; then
+        for anim_key in window_animation_scale transition_animation_scale animator_duration_scale; do
+            /system/bin/settings put global "$anim_key" 0.5 >/dev/null 2>&1 || true
+        done
+        prop_set persist.vendor.pc.mbp.ui_tuned 1
+    fi
 
     # Default battery health protection cap of 80% on first boot if unset by user.
     cur_limit=$(prop_get persist.sys.pc.power.charge_limit "")

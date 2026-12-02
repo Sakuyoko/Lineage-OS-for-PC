@@ -214,11 +214,14 @@ printf '{tool} %s\\n' "$*" >> "{self.calls_file}"
         # 2. drm_hwcomposer pinned to i915's /dev/dri/card1 (even though nouveau grabbed card0!)
         self.assertEqual(self._get_prop("vendor.hwc.drm.device"), f"{self.dev}/dri/card1")
 
-        # 3. nouveau's card0 & renderD128 locked out (mode 0000), HDMI audio 01:00.1 unbound,
-        #    and vgaswitcheroo received OFF (keeping nouveau registered so gmux_resume() re-cuts
-        #    power across S3 sleep/wake).
-        self.assertEqual((self.dev / "dri/card0").stat().st_mode & 0o777, 0)
-        self.assertEqual((self.dev / "dri/renderD128").stat().st_mode & 0o777, 0)
+        # 3. nouveau's card0 & renderD128 moved out of /dev/dri/{card*,renderD*} globs and chmod 0000
+        #    so minigbm_gbm_mesa cannot grab nouveau's render node, HDMI audio 01:00.1 unbound, and
+        #    vgaswitcheroo received OFF (keeping nouveau registered so gmux_resume() re-cuts power
+        #    across S3 sleep/wake).
+        self.assertFalse((self.dev / "dri/card0").exists())
+        self.assertFalse((self.dev / "dri/renderD128").exists())
+        self.assertEqual((self.dev / "dri/.isolated_card0").stat().st_mode & 0o777, 0)
+        self.assertEqual((self.dev / "dri/.isolated_renderD128").stat().st_mode & 0o777, 0)
         self.assertEqual((self.dev / "dri/card1").stat().st_mode & 0o777, 0o660)
         self.assertIn("0000:01:00.1", (self.sys / "bus/pci/drivers/snd_hda_intel/unbind").read_text())
         self.assertEqual((self.sys / "kernel/debug/vgaswitcheroo/switch").read_text().strip(), "OFF")
@@ -316,18 +319,31 @@ printf '{tool} %s\\n' "$*" >> "{self.calls_file}"
         self.assertEqual((sda_q / "read_ahead_kb").read_text().strip(), "256")
         self.assertEqual((sda_q / "rq_affinity").read_text().strip(), "2")
 
-        # Verify Ivy Bridge balanced profile: schedutil (NEVER powersave!), EPB=8, turbo off, GT capped at 850 MHz
+        # Verify Ivy Bridge balanced profile: schedutil (NEVER powersave!), EPB=4, Turbo ON (0),
+        # full Intel HD 4000 RP0 (1250 MHz), light C-states, and Settings Power Profiles unlocked!
         self.assertEqual((pol0 / "scaling_governor").read_text().strip(), "schedutil")
-        self.assertEqual((cpu0_pwr / "energy_perf_bias").read_text().strip(), "8")
-        self.assertEqual((pstate / "no_turbo").read_text().strip(), "1")
-        self.assertEqual((self.sys / "class/drm/card1/gt_max_freq_mhz").read_text().strip(), "850")
+        self.assertEqual((cpu0_pwr / "energy_perf_bias").read_text().strip(), "4")
+        self.assertEqual((pstate / "no_turbo").read_text().strip(), "0")
+        self.assertEqual((self.sys / "class/drm/card1/gt_max_freq_mhz").read_text().strip(), "1250")
+        self.assertEqual(self._get_prop("persist.sys.pc.power.cstates"), "light")
+        self.assertEqual(self._get_prop("vendor.pc.power.profiles"), "balanced,saving,performance")
 
         # Verify 80% default Apple SMC battery ceiling
         self.assertEqual(self._get_prop("persist.sys.pc.power.charge_limit"), "80")
         self.assertEqual((self.sys / "class/power_supply/BAT0/charge_control_end_threshold").read_text().strip(), "80")
 
-        # Verify OTA persistence installed 00-mbp101.img atomically into <install_folder>/addons/
+        # Verify OTA persistence installed 00-mbp101.img atomically into <install_folder>/addons/,
+        # and does NOT overwrite a newer user-installed addon on subsequent boots.
         self.assertEqual((part / "lineage/addons/00-mbp101.img").read_bytes(), b"MBP101_OVERLAY_IMAGE")
+        (part / "lineage/addons/00-mbp101.img").write_bytes(b"NEWER_V2_ADDON_IMAGE")
+        self.run_mbp101(
+            "post-boot",
+            extra_env={
+                "MBP_ADDON_SRC": str(addon_src),
+                "MBP_INSTALL_PART_DIR": str(part),
+            },
+        )
+        self.assertEqual((part / "lineage/addons/00-mbp101.img").read_bytes(), b"NEWER_V2_ADDON_IMAGE")
 
 
 @unittest.skipUnless(CC, "needs C compiler")

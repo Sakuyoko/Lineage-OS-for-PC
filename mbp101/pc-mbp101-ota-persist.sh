@@ -52,8 +52,10 @@ install_into_root() {
 
     mkdir -p "$target_root/addons" || return 1
     dest="$target_root/addons/$ADDON_NAME"
-    if [ -f "$dest" ] && cmp -s "$ADDON_SRC" "$dest" 2>/dev/null; then
-        log "$src_folder/addons/$ADDON_NAME already up to date"
+    # Never overwrite an existing addons/00-mbp101.img (which may be a newer user-installed addon pack)
+    # unless MBP_FORCE_ADDON_SYNC=1 is explicitly set.
+    if [ -f "$dest" ] && [ "${MBP_FORCE_ADDON_SYNC:-0}" != "1" ]; then
+        log "$src_folder/addons/$ADDON_NAME already present; keeping installed addon"
         return 0
     fi
 
