@@ -1,0 +1,157 @@
+name: Stream Merged Bootable ISO to Google Drive
+
+on:
+  push:
+    branches:
+      - arena/560550ae-lineage-os-for-pc
+    paths:
+      - '.github/workflows/upload-iso-gdrive.yml'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Published GitHub Release tag containing split .iso.xz parts (e.g. mbp101-20261201-2051)'
+        required: true
+        default: 'mbp101-20261201-2051'
+      edition:
+        description: 'ISO edition to merge, decompress, verify & stream (gapps or microg)'
+        required: true
+        default: 'gapps'
+
+permissions:
+  contents: write
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  stream-to-gdrive:
+    name: Merge, Verify & Stream ${{ inputs.edition || 'gapps' }} ISO to Google Drive
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Free runner disk space for 5.3 GB ISO reassembly
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run uploader unit tests
+        run: |
+          python3 iso/test_upload_gdrive_resumable.py
+
+      - name: Download, merge, decompress & SHA-256 verify full ${{ inputs.edition || 'gapps' }} ISO
+        id: iso
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag || 'mbp101-20261201-2051' }}
+          EDITION: ${{ inputs.edition || 'gapps' }}
+        run: |
+          set -euo pipefail
+          VER="${TAG#mbp101-}"
+          ISO_NAME="lineage-pc-${EDITION}-${VER}-mbp101.iso"
+          mkdir -p /tmp/work
+          cd /tmp/work
+
+          echo "Downloading ${ISO_NAME} release parts & SHA-256 manifests from ${TAG}..."
+          gh release download "$TAG" --repo "$GH_REPO" \
+            -p "${ISO_NAME}.sha256" \
+            -p "${ISO_NAME}.xz.sha256"
+          if gh release download "$TAG" --repo "$GH_REPO" -p "${ISO_NAME}.xz.parts.sha256" 2>/dev/null; then
+            gh release download "$TAG" --repo "$GH_REPO" -p "${ISO_NAME}.xz.part-*"
+            sha256sum -c "${ISO_NAME}.xz.parts.sha256"
+            cat ${ISO_NAME}.xz.part-* > "${ISO_NAME}.xz"
+            rm -f ${ISO_NAME}.xz.part-*
+          else
+            gh release download "$TAG" --repo "$GH_REPO" -p "${ISO_NAME}.xz"
+          fi
+
+          sha256sum -c "${ISO_NAME}.xz.sha256"
+          echo "Decompressing ${ISO_NAME}.xz -> ${ISO_NAME}..."
+          xz -d "${ISO_NAME}.xz"
+          ls -lh "${ISO_NAME}"
+          sha256sum -c "${ISO_NAME}.sha256"
+
+          ISO_BYTES=$(stat -c '%s' "${ISO_NAME}")
+          ISO_SHA256=$(awk '{print $1}' "${ISO_NAME}.sha256")
+          echo "iso_name=${ISO_NAME}" >> "$GITHUB_OUTPUT"
+          echo "iso_bytes=${ISO_BYTES}" >> "$GITHUB_OUTPUT"
+          echo "iso_sha256=${ISO_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "Verified full bootable ISO: ${ISO_NAME} (${ISO_BYTES} bytes, sha256=${ISO_SHA256})"
+
+      - name: Ephemeral RSA-4096-OAEP handshake & resumable stream to Google Drive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISO_NAME: ${{ steps.iso.outputs.iso_name }}
+          ISO_BYTES: ${{ steps.iso.outputs.iso_bytes }}
+          ISO_SHA256: ${{ steps.iso.outputs.iso_sha256 }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          set +x
+
+          PRIV_PEM="/dev/shm/gdrive_priv_${RUN_ID}.pem"
+          PUB_PEM="/dev/shm/gdrive_pub_${RUN_ID}.pem"
+          ENV_FILE="/dev/shm/gdrive_env_${RUN_ID}.enc"
+          REL_ID=""
+
+          cleanup() {
+            rm -f "$PRIV_PEM" "$PUB_PEM" "$ENV_FILE"
+            if [ -n "$REL_ID" ]; then
+              gh api -X DELETE "repos/${GH_REPO}/releases/${REL_ID}" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup EXIT
+
+          umask 077
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out "$PRIV_PEM" 2>/dev/null
+          openssl pkey -in "$PRIV_PEM" -pubout -out "$PUB_PEM" 2>/dev/null
+
+          HANDSHAKE_BODY=$(jq -n \
+            --arg state "READY_FOR_URI" \
+            --arg run_id "$RUN_ID" \
+            --arg iso_name "$ISO_NAME" \
+            --argjson iso_bytes "$ISO_BYTES" \
+            --arg iso_sha256 "$ISO_SHA256" \
+            --rawfile pubkey_pem "$PUB_PEM" \
+            '{state: $state, run_id: $run_id, iso_name: $iso_name, iso_bytes: $iso_bytes, iso_sha256: $iso_sha256, pubkey_pem: $pubkey_pem}')
+
+          REL_ID=$(jq -n \
+            --arg tag "_gdrive-handshake-${RUN_ID}" \
+            --arg name "Ephemeral Handshake ${RUN_ID}" \
+            --arg body "$HANDSHAKE_BODY" \
+            '{tag_name: $tag, name: $name, body: $body, draft: true, prerelease: true}' \
+            | gh api -X POST "repos/${GH_REPO}/releases" --input - --jq '.id')
+
+          echo "Published ephemeral RSA-4096 public key to draft handshake ${REL_ID}; awaiting encrypted session URI..."
+
+          GOT_ENVELOPE=0
+          for i in $(seq 1 100); do
+            sleep 3
+            BODY_NOW=$(gh api "repos/${GH_REPO}/releases/${REL_ID}" --jq '.body')
+            STATE_NOW=$(printf '%s' "$BODY_NOW" | jq -r '.state // empty' 2>/dev/null || true)
+            if [ "$STATE_NOW" = "URI_ENCRYPTED" ]; then
+              printf '%s' "$BODY_NOW" | jq -r '.envelope' > "$ENV_FILE"
+              GOT_ENVELOPE=1
+              break
+            fi
+          done
+
+          # Immediately delete the draft handshake release before decrypting or streaming
+          gh api -X DELETE "repos/${GH_REPO}/releases/${REL_ID}" >/dev/null 2>&1 || true
+          REL_ID=""
+
+          if [ "$GOT_ENVELOPE" -ne 1 ]; then
+            echo "Timed out waiting for encrypted session URI envelope." >&2
+            exit 1
+          fi
+
+          python3 "$GITHUB_WORKSPACE/iso/upload_gdrive_resumable.py" upload \
+            --file "/tmp/work/${ISO_NAME}" \
+            --privkey "$PRIV_PEM" \
+            --envelope-file "$ENV_FILE" \
+            --shred-keys \
+            --chunk-mib 32 \
+            --result-json /tmp/work/gdrive_result.json
