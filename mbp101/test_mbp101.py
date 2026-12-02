@@ -118,8 +118,11 @@ printf '{tool} %s\\n' "$*" >> "{self.calls_file}"
         (igpu / "device").write_text("0x0166\n")
         (igpu / "class").write_text("0x030000\n")
         (igpu / "power/control").write_text("on\n")
-        (igpu / "drm/card1/gt_max_freq_mhz").write_text("1250\n")
+        (igpu / "drm/card1/gt_max_freq_mhz").write_text("850\n")
+        (igpu / "drm/card1/gt_boost_freq_mhz").write_text("850\n")
+        (igpu / "drm/card1/gt_min_freq_mhz").write_text("350\n")
         (igpu / "drm/card1/gt_RP0_freq_mhz").write_text("1250\n")
+        (igpu / "drm/card1/gt_RP1_freq_mhz").write_text("650\n")
         (igpu / "drm/card1/gt_RPn_freq_mhz").write_text("350\n")
         (igpu / "drm/card1/device").symlink_to(igpu)
         (igpu / "driver").symlink_to("../../drivers/i915")
@@ -194,6 +197,7 @@ printf '{tool} %s\\n' "$*" >> "{self.calls_file}"
         self._set_dmi()
         self.run_mbp101("early-init")
         self.assertEqual(self._get_prop("ro.sf.lcd_density"), "240")
+        self.assertEqual(self._get_prop("ro.surface_flinger.max_frame_buffer_acquired_buffers"), "3")
         self.assertEqual(self._get_prop("ro.hwui.use_vulkan"), "false")
 
         # User can opt into experimental Vulkan HWUI via persist.vendor.pc.mbp.vulkan_hwui=1.
@@ -292,7 +296,36 @@ printf '{tool} %s\\n' "$*" >> "{self.calls_file}"
         (cpu0_pwr / "energy_perf_bias").write_text("6\n")
         pstate = self.sys / "devices/system/cpu/intel_pstate"
         pstate.mkdir(parents=True)
-        (pstate / "no_turbo").write_text("0\n")
+        (pstate / "no_turbo").write_text("1\n")
+        c6 = self.sys / "devices/system/cpu/cpu0/cpuidle/state3"
+        c7 = self.sys / "devices/system/cpu/cpu0/cpuidle/state4"
+        c6.mkdir(parents=True)
+        c7.mkdir(parents=True)
+        (c6 / "latency").write_text("80\n")
+        (c6 / "disable").write_text("0\n")
+        (c7 / "latency").write_text("109\n")
+        (c7 / "disable").write_text("0\n")
+
+        # Simulate battery-mode I/O & PCIe throttling applied by upstream DeviceTuning.cpp
+        scsi0 = self.sys / "class/scsi_host/host0"
+        scsi0.mkdir(parents=True)
+        (scsi0 / "link_power_management_policy").write_text("med_power_with_dipm\n")
+        aspm = self.sys / "module/pcie_aspm/parameters"
+        aspm.mkdir(parents=True)
+        (aspm / "policy").write_text("powersupersave\n")
+        (self.sys / "bus/pci/devices/0000:00:02.0/power/control").write_text("auto\n")
+
+        # Simulate Apple SMC dual fans
+        smc_hw = self.sys / "class/hwmon/hwmon2"
+        smc_hw.mkdir(parents=True)
+        (smc_hw / "name").write_text("applesmc\n")
+        (smc_hw / "fan1_min").write_text("2000\n")
+        (smc_hw / "fan1_max").write_text("5900\n")
+        (smc_hw / "fan1_manual").write_text("1\n")
+        (smc_hw / "fan2_min").write_text("2000\n")
+        (smc_hw / "fan2_max").write_text("5500\n")
+        (smc_hw / "fan2_manual").write_text("1\n")
+
         (self.sys / "class/power_supply/BAT0/charge_control_end_threshold").write_text("100\n")
 
         # Simulated installed partition for pc-mbp101-ota-persist.sh
@@ -311,22 +344,34 @@ printf '{tool} %s\\n' "$*" >> "{self.calls_file}"
         )
 
         # Verify 16 GB RAM tuning
-        self.assertEqual((self.proc / "sys/vm/swappiness").read_text().strip(), "15")
+        self.assertEqual((self.proc / "sys/vm/swappiness").read_text().strip(), "10")
         self.assertEqual((self.proc / "sys/vm/extra_free_kbytes").read_text().strip(), "65536")
 
-        # Verify SATA SSD tuning
+        # Verify SATA SSD tuning & battery-mode DIPM/ASPM unthrottling
         self.assertEqual((sda_q / "scheduler").read_text().strip(), "mq-deadline")
-        self.assertEqual((sda_q / "read_ahead_kb").read_text().strip(), "256")
+        self.assertEqual((sda_q / "read_ahead_kb").read_text().strip(), "512")
         self.assertEqual((sda_q / "rq_affinity").read_text().strip(), "2")
+        self.assertEqual((scsi0 / "link_power_management_policy").read_text().strip(), "max_performance")
+        self.assertEqual((aspm / "policy").read_text().strip(), "default")
+        self.assertEqual((self.sys / "bus/pci/devices/0000:00:02.0/power/control").read_text().strip(), "on")
 
         # Verify Ivy Bridge balanced profile: schedutil (NEVER powersave!), EPB=4, Turbo ON (0),
-        # full Intel HD 4000 RP0 (1250 MHz), light C-states, and Settings Power Profiles unlocked!
+        # full Intel HD 4000 RP0 (1250 MHz) + RP1 floor (650 MHz), C7-IVB disabled (C6 kept),
+        # Apple SMC fans in hardware auto loop, and Settings Power Profiles unlocked!
         self.assertEqual((pol0 / "scaling_governor").read_text().strip(), "schedutil")
         self.assertEqual((cpu0_pwr / "energy_perf_bias").read_text().strip(), "4")
         self.assertEqual((pstate / "no_turbo").read_text().strip(), "0")
+        self.assertEqual(self._get_prop("persist.sys.pc.power.turbo"), "1")
+        self.assertEqual((c6 / "disable").read_text().strip(), "0")
+        self.assertEqual((c7 / "disable").read_text().strip(), "1")
         self.assertEqual((self.sys / "class/drm/card1/gt_max_freq_mhz").read_text().strip(), "1250")
+        self.assertEqual((self.sys / "class/drm/card1/gt_boost_freq_mhz").read_text().strip(), "1250")
+        self.assertEqual((self.sys / "class/drm/card1/gt_min_freq_mhz").read_text().strip(), "650")
+        self.assertEqual((smc_hw / "fan1_manual").read_text().strip(), "0")
+        self.assertEqual((smc_hw / "fan1_min").read_text().strip(), "2000")
         self.assertEqual(self._get_prop("persist.sys.pc.power.cstates"), "light")
         self.assertEqual(self._get_prop("vendor.pc.power.profiles"), "balanced,saving,performance")
+        self.assertEqual(self._get_prop("vendor.pc.power.fan_curve"), "1")
 
         # Verify 80% default Apple SMC battery ceiling
         self.assertEqual(self._get_prop("persist.sys.pc.power.charge_limit"), "80")

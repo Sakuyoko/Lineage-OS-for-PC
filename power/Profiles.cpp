@@ -28,7 +28,7 @@ struct ProfileValues {
 
 const std::array<ProfileValues, 3>& profileTable() {
     static const std::array<ProfileValues, 3> table = {{
-            {Profile::kBalanced, "balanced", {"balance_performance", "default"}, {"balanced"}, "6"},
+            {Profile::kBalanced, "balanced", {"balance_performance", "default"}, {"balanced"}, "4"},
             {Profile::kSaving, "saving", {"power", "balance_power"}, {"low-power", "quiet", "cool"}, "15"},
             {Profile::kPerformance, "performance", {"performance"},
              {"performance", "balanced-performance"}, "0"},

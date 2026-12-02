@@ -33,6 +33,9 @@ on property:vendor.pc.power.profiles="" && property:vendor.pc.mbp101.detected=1
 on property:vendor.pc.power.charge_limit=0 && property:vendor.pc.mbp101.detected=1
     setprop vendor.pc.power.charge_limit 1
 
+on property:vendor.pc.power.fan_curve=0 && property:vendor.pc.mbp101.detected=1
+    setprop vendor.pc.power.fan_curve 1
+
 on property:persist.sys.pc.power.charge_limit=*
     exec_background - root root -- /system/bin/sh /vendor/bin/pc-mbp101.sh charge-limit
 
@@ -40,4 +43,13 @@ on property:persist.sys.pc.power.profile=* && property:sys.boot_completed=1
     exec_background - root root -- /system/bin/sh /vendor/bin/pc-mbp101.sh post-boot
 
 on property:persist.sys.pc.power.turbo=* && property:sys.boot_completed=1
+    exec_background - root root -- /system/bin/sh /vendor/bin/pc-mbp101.sh post-boot
+
+on property:persist.sys.pc.power.cstates=* && property:sys.boot_completed=1
+    exec_background - root root -- /system/bin/sh /vendor/bin/pc-mbp101.sh post-boot
+
+on property:persist.sys.pc.power.fan_curve=* && property:sys.boot_completed=1
+    exec_background - root root -- /system/bin/sh /vendor/bin/pc-mbp101.sh post-boot
+
+on property:vendor.pc.power.battery_tuned=* && property:sys.boot_completed=1
     exec_background - root root -- /system/bin/sh /vendor/bin/pc-mbp101.sh post-boot

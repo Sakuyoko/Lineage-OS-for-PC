@@ -128,7 +128,7 @@ int main(int argc, char** argv) {
     pc::power::applyProfile(pc::power::Profile::kPerformance);
     assert(pc::power::readValue("/sys/devices/system/cpu/cpu0/power/energy_perf_bias") == "0");
     pc::power::applyProfile(pc::power::Profile::kBalanced);
-    assert(pc::power::readValue("/sys/devices/system/cpu/cpu0/power/energy_perf_bias") == "6");
+    assert(pc::power::readValue("/sys/devices/system/cpu/cpu0/power/energy_perf_bias") == "4");
 
     // 2. Apple SMC dual-fan curves (fan1_min / fan2_min, fanN_manual always forced to 0)
     put("/sys/class/hwmon/hwmon2/name", "applesmc\n");

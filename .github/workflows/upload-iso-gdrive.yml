@@ -1,6 +1,9 @@
 name: Stream Merged Bootable ISO to Google Drive
 
 on:
+  push:
+    branches:
+      - arena/560550ae-lineage-os-for-pc
   workflow_dispatch:
     inputs:
       release_tag:
@@ -8,7 +11,7 @@ on:
         required: true
         default: 'mbp101-20261201-2051'
       edition:
-        description: 'ISO edition to merge, decompress, verify & stream (gapps or microg)'
+        description: 'ISO edition to rebuild, verify & stream (gapps or microg)'
         required: true
         default: 'gapps'
 
@@ -21,11 +24,11 @@ env:
 
 jobs:
   stream-to-gdrive:
-    name: Merge, Verify & Stream ${{ inputs.edition || 'gapps' }} ISO to Google Drive
+    name: Rebuild Unthrottled ${{ inputs.edition || 'gapps' }} ISO & Stream to Google Drive
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
-      - name: Free runner disk space for 5.3 GB ISO reassembly
+      - name: Free runner disk space for 5.3 GB ISO rebuild
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           df -h
@@ -33,11 +36,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run uploader unit tests
+      - name: Install build & ISO repacking dependencies
         run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 gcc g++ make bzip2 curl jq e2fsprogs xorriso xz-utils
+
+      - name: Run unit & integration test suites
+        run: |
+          export PATH="$PATH:/sbin:/usr/sbin"
+          python3 mbp101/test_mbp101.py
+          python3 power/test_power_mbp101.py
+          python3 addons/test_mbp101_addon.py
+          python3 iso/test_patch_official_iso.py
           python3 iso/test_upload_gdrive_resumable.py
 
-      - name: Download, merge, decompress & SHA-256 verify full ${{ inputs.edition || 'gapps' }} ISO
+      - name: Rebuild full ${{ inputs.edition || 'gapps' }} ISO with latest unthrottled MacBookPro10,1 layer
         id: iso
         env:
           GH_TOKEN: ${{ github.token }}
@@ -45,36 +58,50 @@ jobs:
           EDITION: ${{ inputs.edition || 'gapps' }}
         run: |
           set -euo pipefail
+          export PATH="$PATH:/sbin:/usr/sbin"
           VER="${TAG#mbp101-}"
           ISO_NAME="lineage-pc-${EDITION}-${VER}-mbp101.iso"
           mkdir -p /tmp/work
           cd /tmp/work
 
-          echo "Downloading ${ISO_NAME} release parts & SHA-256 manifests from ${TAG}..."
-          gh release download "$TAG" --repo "$GH_REPO" \
-            -p "${ISO_NAME}.sha256" \
-            -p "${ISO_NAME}.xz.sha256"
+          echo "Downloading base ${ISO_NAME} release parts from ${TAG}..."
+          gh release download "$TAG" --repo "$GH_REPO" -p "${ISO_NAME}.xz.sha256"
           if gh release download "$TAG" --repo "$GH_REPO" -p "${ISO_NAME}.xz.parts.sha256" 2>/dev/null; then
             gh release download "$TAG" --repo "$GH_REPO" -p "${ISO_NAME}.xz.part-*"
             sha256sum -c "${ISO_NAME}.xz.parts.sha256"
             cat ${ISO_NAME}.xz.part-* > "${ISO_NAME}.xz"
-            rm -f ${ISO_NAME}.xz.part-*
+            rm -f ${ISO_NAME}.xz.part-* "${ISO_NAME}.xz.parts.sha256"
           else
             gh release download "$TAG" --repo "$GH_REPO" -p "${ISO_NAME}.xz"
           fi
 
           sha256sum -c "${ISO_NAME}.xz.sha256"
-          echo "Decompressing ${ISO_NAME}.xz -> ${ISO_NAME}..."
-          xz -d "${ISO_NAME}.xz"
-          ls -lh "${ISO_NAME}"
-          sha256sum -c "${ISO_NAME}.sha256"
+          rm -f "${ISO_NAME}.xz.sha256"
+          echo "Decompressing ${ISO_NAME}.xz -> /tmp/work/base.iso..."
+          xz -d -c "${ISO_NAME}.xz" > /tmp/work/base.iso
+          rm -f "${ISO_NAME}.xz"
 
-          ISO_BYTES=$(stat -c '%s' "${ISO_NAME}")
-          ISO_SHA256=$(awk '{print $1}' "${ISO_NAME}.sha256")
+          echo "Extracting Broadcom b43 firmware & building latest 00-mbp101.img + mbp101-addon.zip..."
+          "$GITHUB_WORKSPACE/firmware/fetch_b43_firmware.sh" /tmp/work/b43-fw
+          python3 "$GITHUB_WORKSPACE/addons/make_mbp101_addon.py" --b43-dir /tmp/work/b43-fw/b43 -o /tmp/work/00-mbp101.img
+          python3 "$GITHUB_WORKSPACE/addons/make_mbp101_addon.py" --b43-dir /tmp/work/b43-fw/b43 --zip -o /tmp/work/mbp101-addon.zip
+          (cd /tmp/work && sha256sum 00-mbp101.img mbp101-addon.zip > addon-sha256sums.txt)
+
+          echo "Re-injecting latest unthrottled MacBookPro10,1 layer & 00-mbp101.img into ${ISO_NAME}..."
+          python3 "$GITHUB_WORKSPACE/iso/patch_official_iso.py" /tmp/work/base.iso \
+            -o "/tmp/work/${ISO_NAME}" \
+            --b43-dir /tmp/work/b43-fw/b43 \
+            --delete-input
+
+          (cd /tmp/work && sha256sum "${ISO_NAME}" > "${ISO_NAME}.sha256")
+          ISO_BYTES=$(stat -c '%s' "/tmp/work/${ISO_NAME}")
+          ISO_SHA256=$(awk '{print $1}' "/tmp/work/${ISO_NAME}.sha256")
+          ADDON_SHA256=$(sha256sum /tmp/work/00-mbp101.img | awk '{print $1}')
           echo "iso_name=${ISO_NAME}" >> "$GITHUB_OUTPUT"
           echo "iso_bytes=${ISO_BYTES}" >> "$GITHUB_OUTPUT"
           echo "iso_sha256=${ISO_SHA256}" >> "$GITHUB_OUTPUT"
-          echo "Verified full bootable ISO: ${ISO_NAME} (${ISO_BYTES} bytes, sha256=${ISO_SHA256})"
+          echo "addon_sha256=${ADDON_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "Rebuilt full bootable ISO: ${ISO_NAME} (${ISO_BYTES} bytes, sha256=${ISO_SHA256}, addon_sha256=${ADDON_SHA256})"
 
       - name: Ephemeral RSA-4096-OAEP handshake & resumable stream to Google Drive
         env:
@@ -123,7 +150,7 @@ jobs:
           echo "Published ephemeral RSA-4096 public key to draft handshake ${REL_ID}; awaiting encrypted session URI..."
 
           GOT_ENVELOPE=0
-          for i in $(seq 1 100); do
+          for i in $(seq 1 120); do
             sleep 3
             BODY_NOW=$(gh api "repos/${GH_REPO}/releases/${REL_ID}" --jq '.body')
             STATE_NOW=$(printf '%s' "$BODY_NOW" | jq -r '.state // empty' 2>/dev/null || true)
@@ -150,3 +177,25 @@ jobs:
             --shred-keys \
             --chunk-mib 32 \
             --result-json /tmp/work/gdrive_result.json
+
+      - name: Sync GitHub Release assets with rebuilt ISO & 00-mbp101.img
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag || 'mbp101-20261201-2051' }}
+          ISO_NAME: ${{ steps.iso.outputs.iso_name }}
+        run: |
+          set -euo pipefail
+          cd /tmp/work
+          xz -T0 -3 "${ISO_NAME}"
+          sha256sum "${ISO_NAME}.xz" > "${ISO_NAME}.xz.sha256"
+          split -b 1950m -d -a 2 "${ISO_NAME}.xz" "${ISO_NAME}.xz.part-"
+          rm -f "${ISO_NAME}.xz"
+          sha256sum ${ISO_NAME}.xz.part-* > "${ISO_NAME}.xz.parts.sha256"
+          gh release upload "$TAG" --repo "$GH_REPO" --clobber \
+            00-mbp101.img \
+            mbp101-addon.zip \
+            addon-sha256sums.txt \
+            "${ISO_NAME}.sha256" \
+            "${ISO_NAME}.xz.sha256" \
+            "${ISO_NAME}.xz.parts.sha256" \
+            ${ISO_NAME}.xz.part-*

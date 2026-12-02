@@ -84,6 +84,8 @@ do_early_init() {
     fi
 
     prop_set vendor.hwc.drm.force_p3_support 1
+    # Triple buffering prevents 60 -> 30 fps VSync halving on 2880x1800 Retina scanout.
+    prop_set ro.surface_flinger.max_frame_buffer_acquired_buffers 3
 
     # Ivy Bridge HD 4000 implements OpenGL ES 3.0 (Mesa crocus) and Vulkan 1.2 (Mesa intel_hasvk),
     # whereas Android 17's SkiaVK HWUI targets Vulkan 1.3+. Always default HWUI to Mesa crocus
@@ -347,6 +349,20 @@ do_drivers() {
     igd_card=""
     [ -n "$igd_pci" ] && igd_card=$(find_pci_drm_card "$igd_pci" || true)
 
+    # During early-fs, i915 KMS may still be probing asynchronously in a worker thread; wait briefly
+    # on real hardware so NVIDIA's renderD* node is isolated BEFORE minigbm_gbm_mesa starts in `on fs`.
+    if [ -z "${MBP_SYSFS:-}" ] && [ -n "$igd_pci" ]; then
+        wait_tries=0
+        while [ "$wait_tries" -lt 30 ]; do
+            [ -n "$igd_card" ] && card_has_connected_output "$igd_card" && break
+            nv_tmp=$(find_pci_drm_card "$nv_pci" || true)
+            [ -n "$nv_tmp" ] && card_has_connected_output "$nv_tmp" && break
+            sleep 0.1 2>/dev/null || sleep 1
+            igd_card=$(find_pci_drm_card "$igd_pci" || true)
+            wait_tries=$((wait_tries + 1))
+        done
+    fi
+
     if [ -n "$igd_card" ] && card_has_connected_output "$igd_card"; then
         # Safe path: Intel HD 4000 owns the connected panel. Pin drm_hwcomposer to i915,
         # isolate NVIDIA's DRM/render nodes, disable NVIDIA HDMI audio, and power off GT 650M.
@@ -503,23 +519,30 @@ tune_keyboard_and_leds() {
 }
 
 tune_cpu_and_igpu_thermals() {
-    # Expose all 3 power profiles + charge limit to Settings > System > Power on Ivy Bridge
-    # (whose CPU uses energy_perf_bias rather than Skylake+ HWP energy_performance_preference).
+    # Expose all 3 power profiles + charge limit + Apple SMC dual-fan curves to Settings > System > Power
+    # on Ivy Bridge (whose CPU uses energy_perf_bias rather than Skylake+ HWP energy_performance_preference).
     prop_set vendor.pc.power.profiles "balanced,saving,performance"
     prop_set vendor.pc.power.charge_limit 1
+    prop_set vendor.pc.power.fan_curve 1
 
     profile=$(prop_get persist.sys.pc.power.profile balanced)
     turbo_pref=$(prop_get persist.sys.pc.power.turbo "")
+    if [ -z "$turbo_pref" ]; then
+        prop_set persist.sys.pc.power.turbo 1
+        turbo_pref="1"
+    fi
 
     # With GT 650M powered off via apple-gmux, the dual-fan 45W heatsink has ample thermal
     # headroom for full Core i7 Turbo (3.4-3.7 GHz) + full Intel HD 4000 RP0 clock (1150-1250 MHz)
-    # to drive the 2880x1800 Retina panel smoothly at 60 fps.
+    # + RP1 base floor (~650 MHz; hardware RC6 still gates idle power to ~0W between frames).
     # Never set scaling_governor=powersave on Ivy Bridge intel_cpufreq (pins 800 MHz).
     target_gov="schedutil"
     target_epb="4"
     default_no_turbo="0"
     igpu_cap_mhz=""
-    igpu_raise_min="0"
+    igpu_raise_min="1"
+    max_cstate_lat="95"
+    keep_io_unthrottled="1"
     case "$profile" in
         performance)
             target_gov="performance"
@@ -527,6 +550,8 @@ tune_cpu_and_igpu_thermals() {
             default_no_turbo="0"
             igpu_cap_mhz=""
             igpu_raise_min="1"
+            max_cstate_lat="85"
+            keep_io_unthrottled="1"
             ;;
         saving)
             target_gov="schedutil"
@@ -534,6 +559,8 @@ tune_cpu_and_igpu_thermals() {
             default_no_turbo="1"
             igpu_cap_mhz="800"
             igpu_raise_min="0"
+            max_cstate_lat=""
+            keep_io_unthrottled="0"
             ;;
     esac
 
@@ -551,11 +578,30 @@ tune_cpu_and_igpu_thermals() {
         [ -w "$epb" ] && echo "$target_epb" > "$epb" 2>/dev/null || true
     done
 
-    if [ -z "$turbo_pref" ] && [ -w "$SYSFS/devices/system/cpu/intel_pstate/no_turbo" ]; then
-        echo "$default_no_turbo" > "$SYSFS/devices/system/cpu/intel_pstate/no_turbo" 2>/dev/null || true
+    if [ -w "$SYSFS/devices/system/cpu/intel_pstate/no_turbo" ]; then
+        if [ "$profile" = "saving" ] || [ "$turbo_pref" = "0" ]; then
+            echo 1 > "$SYSFS/devices/system/cpu/intel_pstate/no_turbo" 2>/dev/null || true
+        else
+            echo "$default_no_turbo" > "$SYSFS/devices/system/cpu/intel_pstate/no_turbo" 2>/dev/null || true
+        fi
     fi
 
-    # Unlock full Intel HD 4000 RP0 max & boost clock in balanced/performance (cap only in saving).
+    # Ivy Bridge C7-IVB reports latency=109us (missed by upstream's 200us `light` threshold),
+    # flushing L3 slices and adding wake jitter during 60Hz VSync; disable C7 while keeping C1..C6.
+    cstate_pref=$(prop_get persist.sys.pc.power.cstates "")
+    if [ -n "$max_cstate_lat" ] && [ "$cstate_pref" != "all" ] && [ "$cstate_pref" != "shallow" ]; then
+        for st in "$SYSFS"/devices/system/cpu/cpu[0-9]*/cpuidle/state[1-9]*; do
+            [ -f "$st/latency" ] && [ -w "$st/disable" ] || continue
+            lat=$(read_trimmed "$st/latency" 2>/dev/null || echo 0)
+            if [ "${lat:-0}" -gt "$max_cstate_lat" ] 2>/dev/null; then
+                echo 1 > "$st/disable" 2>/dev/null || true
+            else
+                echo 0 > "$st/disable" 2>/dev/null || true
+            fi
+        done
+    fi
+
+    # Unlock full Intel HD 4000 RP0 max & boost clock + RP1 wake floor in balanced/performance.
     for card in "$SYSFS"/class/drm/card[0-9]*; do
         [ -f "$card/gt_max_freq_mhz" ] || continue
         [ "$(read_trimmed "$card/device/vendor" 2>/dev/null)" = "0x8086" ] || continue
@@ -574,6 +620,29 @@ tune_cpu_and_igpu_thermals() {
             echo "$rpn" > "$card/gt_min_freq_mhz" 2>/dev/null || true
         fi
     done
+
+    # Prevent upstream DeviceTuning from throttling Apple SM512E SATA-III SSD (DIPM slumber stalls),
+    # Broadcom BCM4331 PCIe ASPM, and Intel HD 4000 runtime PM when unplugged on battery.
+    if [ "$keep_io_unthrottled" = "1" ]; then
+        for lpm in "$SYSFS"/class/scsi_host/host*/link_power_management_policy; do
+            [ -w "$lpm" ] && echo max_performance > "$lpm" 2>/dev/null || true
+        done
+        if [ -w "$SYSFS/module/pcie_aspm/parameters/policy" ]; then
+            echo default > "$SYSFS/module/pcie_aspm/parameters/policy" 2>/dev/null || true
+        fi
+        for pdev in "$SYSFS"/bus/pci/devices/*; do
+            [ -d "$pdev" ] || continue
+            pv=$(read_trimmed "$pdev/vendor" 2>/dev/null || echo "")
+            case "$pv" in
+                0x8086|0x14e4)
+                    [ -w "$pdev/power/control" ] && echo on > "$pdev/power/control" 2>/dev/null || true
+                    ;;
+            esac
+        done
+        if [ "$profile" = "performance" ] && [ -w "$SYSFS/module/snd_hda_intel/parameters/power_save" ]; then
+            echo 0 > "$SYSFS/module/snd_hda_intel/parameters/power_save" 2>/dev/null || true
+        fi
+    fi
 }
 
 tune_memory_and_ssd() {
@@ -581,7 +650,7 @@ tune_memory_and_ssd() {
     # desktop multi-window apps resident in physical memory.
     mem_kb=$(awk '/^MemTotal:/ { print $2 }' "$PROCFS/meminfo" 2>/dev/null || echo 0)
     if [ "${mem_kb:-0}" -ge 12000000 ]; then
-        [ -w "$PROCFS/sys/vm/swappiness" ] && echo 15 > "$PROCFS/sys/vm/swappiness" 2>/dev/null || true
+        [ -w "$PROCFS/sys/vm/swappiness" ] && echo 10 > "$PROCFS/sys/vm/swappiness" 2>/dev/null || true
         [ -w "$PROCFS/sys/vm/vfs_cache_pressure" ] && echo 50 > "$PROCFS/sys/vm/vfs_cache_pressure" 2>/dev/null || true
         [ -w "$PROCFS/sys/vm/dirty_ratio" ] && echo 15 > "$PROCFS/sys/vm/dirty_ratio" 2>/dev/null || true
         [ -w "$PROCFS/sys/vm/dirty_background_ratio" ] && echo 5 > "$PROCFS/sys/vm/dirty_background_ratio" 2>/dev/null || true
@@ -603,7 +672,7 @@ tune_memory_and_ssd() {
                 [ -w "$q/scheduler" ] && echo mq-deadline > "$q/scheduler" 2>/dev/null || true
                 ;;
         esac
-        [ -w "$q/read_ahead_kb" ] && echo 256 > "$q/read_ahead_kb" 2>/dev/null || true
+        [ -w "$q/read_ahead_kb" ] && echo 512 > "$q/read_ahead_kb" 2>/dev/null || true
         [ -w "$q/rq_affinity" ] && echo 2 > "$q/rq_affinity" 2>/dev/null || true
         [ -w "$q/nomerges" ] && echo 0 > "$q/nomerges" 2>/dev/null || true
         [ -w "$q/iostats" ] && echo 0 > "$q/iostats" 2>/dev/null || true
@@ -625,17 +694,43 @@ ensure_retina_density_post_ota() {
     fi
 }
 
+tune_applesmc_fans() {
+    # Drive Apple SMC dual-fan curves (`fan1` + `fan2`) while ALWAYS keeping `fanN_manual=0`
+    # so SMC's closed-loop hardware thermal protection ramps up to 5900/5500 RPM under load.
+    fan_curve=$(prop_get persist.sys.pc.power.fan_curve auto)
+    target_min_rpm=2000
+    [ "$fan_curve" = "cool" ] && target_min_rpm=3200
+
+    for hw in "$SYSFS"/class/hwmon/hwmon*; do
+        [ -f "$hw/name" ] || continue
+        [ "$(read_trimmed "$hw/name" 2>/dev/null)" = "applesmc" ] || continue
+        for idx in 1 2 3; do
+            [ -f "$hw/fan${idx}_min" ] || continue
+            [ -w "$hw/fan${idx}_manual" ] && echo 0 > "$hw/fan${idx}_manual" 2>/dev/null || true
+            min_rpm="$target_min_rpm"
+            max_rpm=$(read_trimmed "$hw/fan${idx}_max" 2>/dev/null || echo "")
+            if [ -n "$max_rpm" ] && [ "$min_rpm" -gt "$max_rpm" ] 2>/dev/null; then
+                min_rpm="$max_rpm"
+            fi
+            [ -w "$hw/fan${idx}_min" ] && echo "$min_rpm" > "$hw/fan${idx}_min" 2>/dev/null || true
+        done
+    done
+}
+
 do_post_boot() {
     is_mbp101 || return 0
-    tune_keyboard_and_leds
-    tune_cpu_and_igpu_thermals
-    tune_memory_and_ssd
-
-    # Default to light C-states on Ivy Bridge if unset, avoiding deep C7 wake latency during 60Hz VSync.
+    # Default to light C-states on Ivy Bridge if unset BEFORE tune_cpu_and_igpu_thermals runs,
+    # so any asynchronous power-service.pc reaction settles before we disable C7-IVB (109us).
     cur_cstates=$(prop_get persist.sys.pc.power.cstates "")
     if [ -z "$cur_cstates" ]; then
         prop_set persist.sys.pc.power.cstates light
+        [ -z "${MBP_SYSFS:-}" ] && { sleep 0.1 2>/dev/null || true; }
     fi
+
+    tune_keyboard_and_leds
+    tune_cpu_and_igpu_thermals
+    tune_applesmc_fans
+    tune_memory_and_ssd
 
     # Snappier 0.5x window/transition/animator scales once on first boot unless already customized.
     if [ -z "${MBP_SYSFS:-}" ] && [ "$(prop_get persist.vendor.pc.mbp.ui_tuned 0)" != "1" ] && \
