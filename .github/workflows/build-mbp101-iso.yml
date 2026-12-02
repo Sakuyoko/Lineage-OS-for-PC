@@ -3,10 +3,8 @@ name: Build & Release MacBookPro10,1 Bootable ISO
 on:
   push:
     branches:
-      - arena/560550ae-lineage-os-for-pc
       - main
     paths:
-      - '.github/workflows/build-mbp101-iso.yml'
       - 'iso/patch_official_iso.py'
       - 'addons/make_mbp101_addon.py'
       - 'mbp101/**'
@@ -213,14 +211,17 @@ jobs:
 
           upload_with_retry() {
             for f in "$@"; do
+              ok=0
               for try in 1 2 3 4; do
                 if gh release upload "$TAG" "$f" --repo "$GH_REPO" --clobber; then
                   echo "Uploaded $f"
+                  ok=1
                   break
                 fi
                 echo "Retry $try uploading $f..."
                 sleep 5
               done
+              [ "$ok" = "1" ] || { echo "Failed to upload $f"; exit 1; }
             done
           }
 
