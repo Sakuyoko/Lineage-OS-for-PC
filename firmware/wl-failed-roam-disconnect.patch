@@ -1,0 +1,26 @@
+Subject: [PATCH] Report a disconnect when a roam fails
+
+On Linux >= 6.0 a failed join while already associated leaves the
+interface unable to connect again until it is torn down. Report the
+old link as disconnected via cfg80211_disconnected() when a roam fails.
+---
+--- a/src/wl/sys/wl_cfg80211_hybrid.c
++++ b/src/wl/sys/wl_cfg80211_hybrid.c
+@@ -2555,6 +2555,18 @@
+ 		    conn_info->req_ie_len, conn_info->resp_ie, conn_info->resp_ie_len,
+ 		    completed ? WLAN_STATUS_SUCCESS : WLAN_STATUS_AUTH_TIMEOUT,	GFP_KERNEL);
+ 		WL_DBG(("Connection %s\n", completed ? "Succeeded" : "FAILed"));
++
++		if (!completed && test_and_clear_bit(WL_STATUS_CONNECTED, &wl->status)) {
++			WL_ERR(("roam failed, reporting the old link as disconnected\n"));
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4,2,0)
++			cfg80211_disconnected(ndev, 0, NULL, 0, GFP_KERNEL);
++#else
++			cfg80211_disconnected(ndev, 0, NULL, 0, false, GFP_KERNEL);
++#endif
++			wl_link_down(wl);
++			wl_init_prof(wl->profile);
++		}
+ 	}
+ 
+ 	return err;

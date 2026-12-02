@@ -1,0 +1,20 @@
+# iptsd (external/iptsd, touch/pc-iptsd.rc): the touch screen and pen of Surface devices with Intel IPTS.
+# It reads raw touch data from the IPTS hidraw node and writes touches through uinput.
+# iptsd-check-device, which pc-iptsd.sh runs on every hidraw node, runs here too.
+type iptsd, domain;
+type iptsd_exec, exec_type, vendor_file_type, file_type;
+
+init_daemon_domain(iptsd)
+
+# The touch screen's hidraw node: HID descriptor, feature reports (multitouch mode) and reports.
+allow iptsd hidraw_device:chr_file rw_file_perms;
+# /dev/uinput (uhid_device): the virtual touch screen and stylus.
+allow iptsd uhid_device:chr_file rw_file_perms;
+
+# Drop-in config files in /data/vendor/iptsd; the presets in /vendor/etc/iptsd are vendor_configs_file.
+type iptsd_data_file, file_type, data_file_type;
+allow iptsd iptsd_data_file:dir r_dir_perms;
+allow iptsd iptsd_data_file:file r_file_perms;
+
+# Started by pc-iptsd.sh as iptsd-check-device, with the script's descriptors.
+allow iptsd pc_iptsd:fd use;

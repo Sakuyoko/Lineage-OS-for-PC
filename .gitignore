@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+/out/
+*.iso
+*.img
+*.img.zst
+/mbp101/pc-mbp101-smc
+/mbp101/pc-mbp101-mixer

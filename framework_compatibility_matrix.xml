@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 The LineageOS Project
+     SPDX-License-Identifier: Apache-2.0
+
+     What the framework's own matrix does not name: checkvintf stops the build at a HAL instance that
+     no matrix has. -->
+<compatibility-matrix version="1.0" type="framework">
+    <!-- codec2/service -->
+    <hal format="aidl" optional="true">
+        <name>android.hardware.media.c2</name>
+        <version>1</version>
+        <interface>
+            <name>IComponentStore</name>
+            <instance>pc</instance>
+        </interface>
+    </hal>
+</compatibility-matrix>

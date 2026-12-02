@@ -1,0 +1,31 @@
+// The PC's sensors from the kernel's IIO devices: an accelerometer for the screen's rotation and a
+// light sensor for adaptive brightness, where the PC has them (Surface and other tablets and
+// convertibles). Sensor.cpp, Sensors.cpp and main.cpp are AOSP's example AIDL HAL
+// (hardware/interfaces/sensors/aidl/default); IioSensors.cpp finds and reads the sensors.
+cc_binary {
+    name: "android.hardware.sensors-service.pc",
+    relative_install_path: "hw",
+    vendor: true,
+    srcs: [
+        "IioSensors.cpp",
+        "Sensor.cpp",
+        "Sensors.cpp",
+        "main.cpp",
+    ],
+    init_rc: ["sensors-pc.rc"],
+    vintf_fragments: ["sensors-pc.xml"],
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "libcutils",
+        "libfmq",
+        "liblog",
+        "libpower",
+        "libutils",
+    ],
+    static_libs: [
+        "android.hardware.common-V2-ndk",
+        "android.hardware.common.fmq-V1-ndk",
+        "android.hardware.sensors-V3-ndk",
+    ],
+}

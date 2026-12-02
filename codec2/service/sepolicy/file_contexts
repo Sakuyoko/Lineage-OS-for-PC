@@ -1,0 +1,2 @@
+# Codec2 HAL (codec2/service): video decoders and the H.264 encoder on the GPU.
+/(vendor|system/vendor)/bin/hw/android\.hardware\.media\.c2-service\.pc u:object_r:hal_codec2_pc_exec:s0

@@ -1,0 +1,15 @@
+# Load the driver for every device the kernel finds (modules.alias in /vendor/lib/modules).
+modalias_handling enabled
+
+/dev/dri/*                0666   system     graphics
+/dev/kfd                  0666   system     graphics
+/dev/uinput               0660   system     bluetooth
+/dev/rfkill               0660   bluetooth  bluetooth
+# USB webcams: the external camera HAL runs as cameraserver, in the group camera.
+/dev/video*               0660   system     camera
+
+# Brightness: the composer (drm_hwcomposer, user system) writes the panel's backlight and bl_power itself.
+/sys/class/backlight/*    brightness    0664   system     system
+/sys/class/backlight/*    bl_power      0664   system     system
+/sys/class/leds/smc::kbd_backlight  brightness  0664   system     system
+

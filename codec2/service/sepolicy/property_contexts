@@ -1,0 +1,2 @@
+vendor.pc.hwvideo.         u:object_r:vendor_pc_hwvideo_prop:s0
+persist.vendor.pc.hwvideo  u:object_r:vendor_pc_hwvideo_prop:s0

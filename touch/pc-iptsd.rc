@@ -1,0 +1,37 @@
+# Touch screens of Microsoft Surface devices with Intel IPTS (touch/). The kernel's IPTS and ITHC drivers
+# deliver raw touch data (heatmaps and stylus reports) on a hidraw node; iptsd turns it into multitouch
+# and stylus events on uinput devices, which InputReader sees as the internal touch screen. pc-iptsd.sh
+# finds the node (again after every resume) and sets vendor.iptsd.touchscreen or vendor.iptsd.touchpad; each starts its own iptsd.
+# Both nodes (hidraw, system 0660) and /dev/uinput (system, ueventd.rc) belong to the system user.
+
+on post-fs-data
+    # Drop-in config files that tune a device without a new build (iptsd's IPTSD_CONFIG_DIR).
+    mkdir /data/vendor/iptsd 0770 system system
+
+on boot
+    start pc-iptsd
+
+# wakelock and BLOCK_SUSPEND: /sys/power/wake_lock, held while iptsd starts on a new node (pc-iptsd.sh).
+service pc-iptsd /vendor/bin/pc-iptsd.sh
+    user system
+    group system wakelock
+    capabilities BLOCK_SUSPEND
+    oneshot
+    disabled
+
+# restart, not start: after a suspend the node has a new name while iptsd still crash-loops on the old one.
+on property:vendor.iptsd.touchscreen=*
+    restart iptsd-touchscreen
+
+on property:vendor.iptsd.touchpad=*
+    restart iptsd-touchpad
+
+service iptsd-touchscreen /vendor/bin/iptsd ${vendor.iptsd.touchscreen}
+    user system
+    group system uhid
+    disabled
+
+service iptsd-touchpad /vendor/bin/iptsd ${vendor.iptsd.touchpad}
+    user system
+    group system uhid
+    disabled

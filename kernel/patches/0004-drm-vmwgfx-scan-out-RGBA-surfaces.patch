@@ -1,0 +1,81 @@
+From: bashgridgames (issue #22)
+Subject: [PATCH] drm/vmwgfx: scan out RGBA surfaces, as Android renders them
+
+SurfaceFlinger renders its client target in RGBA (ABGR8888), and vmwgfx
+refused it: "unsupported pixel format AB24". On VMware with 3D on, the
+screen stayed black after GRUB.
+
+Accept ABGR8888 and XBGR8888 for surface-backed framebuffers (the host
+presents a surface in its own SVGA3D format) and keep refusing them for
+buffer objects, which Screen Target units scan out as XRGB. On Screen
+Target units accept surfaces not marked as scanout and route them through
+the existing separate surface copy, whose copy is the screen target.
+
+Reported and tested on VMware Workstation 16 in issue #22 of
+android_device_pc_x86_64.
+
+--- a/drivers/gpu/drm/vmwgfx/vmwgfx_kms.h
++++ b/drivers/gpu/drm/vmwgfx/vmwgfx_kms.h
+@@ -214,6 +214,14 @@
+ 	DRM_FORMAT_ARGB8888,
+ 	DRM_FORMAT_RGB565,
+ 	DRM_FORMAT_XRGB1555,
++	/*
++	 * A 3D surface is shown in the SVGA3D format it was created with; the
++	 * framebuffer format only has to be accepted. Android's SurfaceFlinger
++	 * renders its client target in RGBA (ABGR8888). Buffer objects are
++	 * still scanned out as XRGB, so these are refused for them.
++	 */
++	DRM_FORMAT_ABGR8888,
++	DRM_FORMAT_XBGR8888,
+ };
+ 
+ 
+--- a/drivers/gpu/drm/vmwgfx/vmwgfx_kms.c
++++ b/drivers/gpu/drm/vmwgfx/vmwgfx_kms.c
+@@ -530,8 +530,11 @@
+ 	}
+ 
+ 	/* Surface must be marked as a scanout. */
+-	if (unlikely(!surface->metadata.scanout))
++	if (unlikely(!surface->metadata.scanout) &&
++	    dev_priv->active_display_unit != vmw_du_screen_target) {
++		drm_dbg(&dev_priv->drm, "surface is not marked as a scanout\n");
+ 		return -EINVAL;
++	}
+ 
+ 	if (unlikely(surface->metadata.mip_levels[0] != 1 ||
+ 		     surface->metadata.num_sizes != 1 ||
+@@ -625,7 +628,9 @@
+ 
+ 	if (!drm_any_plane_has_format(&dev_priv->drm,
+ 				      mode_cmd->pixel_format,
+-				      mode_cmd->modifier[0])) {
++				      mode_cmd->modifier[0]) ||
++	    mode_cmd->pixel_format == DRM_FORMAT_ABGR8888 ||
++	    mode_cmd->pixel_format == DRM_FORMAT_XBGR8888) {
+ 		drm_dbg(&dev_priv->drm,
+ 			"unsupported pixel format %p4cc / modifier 0x%llx\n",
+ 			&mode_cmd->pixel_format, mode_cmd->modifier[0]);
+--- a/drivers/gpu/drm/vmwgfx/vmwgfx_stdu.c
++++ b/drivers/gpu/drm/vmwgfx/vmwgfx_stdu.c
+@@ -996,7 +996,9 @@
+ 
+ 	if (new_vfbs &&
+ 	    vmw_user_object_surface(&new_vfbs->uo)->metadata.base_size.width == hdisplay &&
+-	    vmw_user_object_surface(&new_vfbs->uo)->metadata.base_size.height == vdisplay)
++	    vmw_user_object_surface(&new_vfbs->uo)->metadata.base_size.height == vdisplay &&
++	    (vmw_user_object_surface(&new_vfbs->uo)->metadata.flags &
++	     SVGA3D_SURFACE_SCREENTARGET))
+ 		new_content_type = SAME_AS_DISPLAY;
+ 	else if (vfb->bo)
+ 		new_content_type = SEPARATE_BO;
+@@ -1035,6 +1037,8 @@
+ 			metadata.scanout = true;
+ 		} else {
+ 			metadata = vmw_user_object_surface(&new_vfbs->uo)->metadata;
++			/* The copy is the screen target, whatever the content was. */
++			metadata.scanout = true;
+ 		}
+ 
+ 		metadata.base_size.width = hdisplay;

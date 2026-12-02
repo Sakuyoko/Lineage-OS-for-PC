@@ -1,0 +1,15 @@
+# Video decoders and the H.264 encoder on the GPU for Codec2 (codec2/). It stays up with an empty
+# component list on a PC whose GPU does neither, so it never exits on its own; a crash (the bridge is built panic=abort) is restarted
+# by init, which waits at least 5 seconds between crashes, and clients see the binder die.
+service vendor.media.c2-pc /vendor/bin/hw/android.hardware.media.c2-service.pc
+    class hal
+    user mediacodec
+    group camera mediadrm drmrpc graphics
+    ioprio rt 4
+    task_profiles ProcessCapacityHigh
+    restart_period 10
+
+# The service's allocator client does not outlive the allocator: without this every decoder fails from
+# then on.
+on property:init.svc.vendor.graphics.allocator=restarting
+    restart --only-if-running vendor.media.c2-pc

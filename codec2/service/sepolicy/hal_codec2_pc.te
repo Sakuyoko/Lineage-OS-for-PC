@@ -1,0 +1,31 @@
+# Our Codec2 HAL (codec2/service): H.264, HEVC, VP8, VP9 and AV1 decoded on the GPU through VA-API,
+# and H.264 encoded the same way.
+type hal_codec2_pc, domain;
+hal_server_domain(hal_codec2_pc, hal_codec2)
+
+type hal_codec2_pc_exec, exec_type, vendor_file_type, file_type;
+init_daemon_domain(hal_codec2_pc)
+
+# Output buffers come from the graphics allocator, as in the platform's Codec2 HAL domain.
+hal_client_domain(hal_codec2_pc, hal_allocator)
+hal_client_domain(hal_codec2_pc, hal_graphics_allocator)
+
+# Read and write on the GPU's nodes, and Mesa's driver and libva load into this process as
+# same-process HALs. /dev/dri has no gpu_device label yet: a matter for when SELinux enforces.
+gpu_sphal_use(hal_codec2_pc)
+
+# The encoder reads the frames of an input surface, which the app (or the camera, or the compositor)
+# allocated: their dmabufs come over binder and the library reads their size with lseek. The
+# compositor and the camera are covered by hal_codec2 above; this is the app that records its own
+# surface.
+allow hal_codec2_pc { appdomain -isolated_app_all }:fd use;
+
+# Buffers allocated the other way (Codec2's own allocators).
+allow hal_codec2_pc dmabuf_system_heap_device:chr_file r_file_perms;
+
+get_prop(hal_codec2_pc, graphics_config_prop)
+
+# vendor.pc.hwvideo.starts (how often it started) and persist.vendor.pc.hwvideo (the switch).
+vendor_internal_prop(vendor_pc_hwvideo_prop)
+set_prop(hal_codec2_pc, vendor_pc_hwvideo_prop)
+crash_dump_fallback(hal_codec2_pc)

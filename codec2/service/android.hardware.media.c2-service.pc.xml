@@ -1,0 +1,9 @@
+<manifest version="1.0" type="device">
+    <!-- An instance of its own: the media framework lists every declared one (default* and vendor*
+         first), and the framework matrix only names default[0-9]* and vendor[0-9]*_software. -->
+    <hal format="aidl">
+        <name>android.hardware.media.c2</name>
+        <version>1</version>
+        <fqname>IComponentStore/pc</fqname>
+    </hal>
+</manifest>

@@ -1,0 +1,35 @@
+# Graphics HALs (the vendor tree lives inside the system image: /system/vendor).
+/(vendor|system/vendor)/bin/hw/android\.hardware\.graphics\.allocator-service\.minigbm_gbm_mesa u:object_r:hal_graphics_allocator_default_exec:s0
+/(vendor|system/vendor)/bin/hw/android\.hardware\.composer\.hwc3-service\.drm u:object_r:hal_graphics_composer_default_exec:s0
+
+# Loaded into app and SurfaceFlinger processes.
+/(vendor|system/vendor)/lib(64)?/hw/mapper\.minigbm_gbm_mesa\.so u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib(64)?/libminigbm_gralloc_gbm_mesa\.so u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib(64)?/libgbm_mesa\.so u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib(64)?/dri_gbm\.so u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib(64)?/libgallium_dri\.so u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib(64)?/egl/.* u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib(64)?/hw/vulkan\..*\.so u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib(64)?/libdrm.*\.so u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib(64)?/libgbm_mesa_wrapper\.so u:object_r:same_process_hal_file:s0
+
+# Linux terminal: KVM detection (init.pc.rc).
+/(vendor|system/vendor)/bin/pc-hypervisor\.sh u:object_r:pc_hypervisor_exec:s0
+
+# Wi-Fi: turns Wi-Fi back on when the laptop's Wi-Fi key turns the radio on (init.pc.rc).
+/(vendor|system/vendor)/bin/pc-radios\.sh u:object_r:pc_radios_exec:s0
+
+# Power HAL (power/).
+/(vendor|system/vendor)/bin/hw/android\.hardware\.power-service\.pc u:object_r:hal_power_pc_exec:s0
+
+# Surface touch screens with Intel IPTS (touch/, external/iptsd).
+/(vendor|system/vendor)/bin/pc-iptsd\.sh u:object_r:pc_iptsd_exec:s0
+/(vendor|system/vendor)/bin/iptsd u:object_r:iptsd_exec:s0
+/(vendor|system/vendor)/bin/iptsd-check-device u:object_r:iptsd_exec:s0
+/data/vendor/iptsd(/.*)? u:object_r:iptsd_data_file:s0
+
+# Health HAL (health/): AOSP's default one, with its domain.
+/(vendor|system/vendor)/bin/hw/android\.hardware\.health-service\.pc u:object_r:hal_health_default_exec:s0
+
+# Sensors HAL (sensors/).
+/(vendor|system/vendor)/bin/hw/android\.hardware\.sensors-service\.pc u:object_r:hal_sensors_pc_exec:s0

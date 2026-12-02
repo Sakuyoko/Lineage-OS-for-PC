@@ -1,0 +1,4 @@
+# drm_hwcomposer SysfsBacklightController reads max_brightness and writes brightness + bl_power
+# under /sys/class/backlight/* (e.g. gmux_backlight and intel_backlight on MacBookPro10,1).
+r_dir_file(hal_graphics_composer_default, sysfs)
+allow hal_graphics_composer_default sysfs:file w_file_perms;

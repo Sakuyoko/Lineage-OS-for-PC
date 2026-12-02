@@ -1,0 +1,51 @@
+// cros-codecs' VA-API decoder behind a C interface, for the Codec2 service.
+rust_ffi_shared {
+    name: "libpc_vadec",
+    crate_name: "pc_vadec",
+    srcs: ["bridge/src/lib.rs"],
+    edition: "2021",
+    vendor: true,
+    include_dirs: ["bridge/include"],
+    rustlibs: [
+        "libcros_codecs",
+        "liblog_rust",
+    ],
+    enabled: false,
+    arch: {
+        x86_64: {
+            enabled: true,
+        },
+    },
+}
+
+// Decodes a file into gralloc buffers through the bridge. Not in the image: for trying a driver.
+cc_binary {
+    name: "pc_vadec_try",
+    vendor: true,
+    srcs: ["bridge/tools/pc_vadec_try.cpp"],
+    local_include_dirs: ["bridge/include"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+    header_libs: ["libhardware_headers"],
+    shared_libs: [
+        "libcrypto",
+        "libpc_vadec",
+        "libui",
+        "libutils",
+    ],
+    enabled: false,
+    arch: {
+        x86_64: {
+            enabled: true,
+        },
+    },
+}
+
+// The bridge's C header, for what links libpc_vadec.
+cc_library_headers {
+    name: "libpc_vadec_headers",
+    vendor: true,
+    export_include_dirs: ["bridge/include"],
+}

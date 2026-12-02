@@ -1,0 +1,13 @@
+// Our health HAL (IHealth V5): AOSP's default one, plus a reading every minute while the PC is awake
+// and charge and current worked out for batteries that report energy and power (README, "Battery").
+cc_binary {
+    name: "android.hardware.health-service.pc",
+    relative_install_path: "hw",
+    vendor: true,
+    srcs: ["main.cpp"],
+    init_rc: ["health-pc.rc"],
+    vintf_fragments: ["health-pc.xml"],
+    defaults: ["libhealth_aidl_impl_user"],
+    static_libs: ["libhealth_aidl_impl"],
+    overrides: ["charger"],
+}
