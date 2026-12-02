@@ -25,6 +25,10 @@ on:
 permissions:
   contents: write
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  GH_REPO: ${{ github.repository }}
+
 jobs:
   prepare:
     name: Build OTA Addon & Create Release
@@ -156,7 +160,17 @@ jobs:
           curl -fL --retry 5 -o "${ISO_NAME}.sha256" "${BASE_URL}/${ISO_NAME}.sha256/download"
           cat "${ISO_NAME}.sha256"
 
-          curl -fL --retry 5 -C - -o "${ISO_NAME}" "${BASE_URL}/${ISO_NAME}/download"
+          # Drop any throttled (<1 MiB/s for 20s) SourceForge mirror and retry on a fast CDN node.
+          for attempt in 1 2 3 4 5; do
+            if curl -fL --retry 3 --speed-limit 1048576 --speed-time 20 -o "${ISO_NAME}" "${BASE_URL}/${ISO_NAME}/download"; then
+              if sha256sum -c "${ISO_NAME}.sha256"; then
+                break
+              fi
+            fi
+            echo "Attempt ${attempt} slow or incomplete; retrying fresh mirror..."
+            rm -f "${ISO_NAME}"
+            sleep 3
+          done
           sha256sum -c "${ISO_NAME}.sha256"
 
       - name: Inject MacBookPro10,1 drivers, BCM4331 firmware & OTA persistence into ISO
@@ -185,6 +199,7 @@ jobs:
       - name: Upload ${{ matrix.edition }} ISO to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
           EDITION: ${{ matrix.edition }}
           VER: ${{ needs.prepare.outputs.version }}
@@ -196,21 +211,25 @@ jobs:
           XZ_SIZE=$(stat -c '%s' "$XZ_FILE")
           echo "Compressed ISO size: ${XZ_SIZE} bytes"
 
+          upload_with_retry() {
+            for f in "$@"; do
+              for try in 1 2 3 4; do
+                if gh release upload "$TAG" "$f" --repo "$GH_REPO" --clobber; then
+                  echo "Uploaded $f"
+                  break
+                fi
+                echo "Retry $try uploading $f..."
+                sleep 5
+              done
+            done
+          }
+
           # GitHub Releases caps individual asset files at 2 GiB (2,147,483,648 bytes).
           if [ "$XZ_SIZE" -lt 2090000000 ]; then
-            gh release upload "$TAG" \
-              "$XZ_FILE" \
-              "${XZ_FILE}.sha256" \
-              "${OUT_NAME}.sha256" \
-              --clobber
+            upload_with_retry "$XZ_FILE" "${XZ_FILE}.sha256" "${OUT_NAME}.sha256"
           else
             split -b 1900M -d -a 2 "$XZ_FILE" "${XZ_FILE}.part-"
             rm -f "$XZ_FILE"
             sha256sum "${XZ_FILE}.part-"* > "${XZ_FILE}.parts.sha256"
-            gh release upload "$TAG" \
-              "${XZ_FILE}.part-"* \
-              "${XZ_FILE}.parts.sha256" \
-              "${XZ_FILE}.sha256" \
-              "${OUT_NAME}.sha256" \
-              --clobber
+            upload_with_retry "${XZ_FILE}.part-"* "${XZ_FILE}.parts.sha256" "${XZ_FILE}.sha256" "${OUT_NAME}.sha256"
           fi
