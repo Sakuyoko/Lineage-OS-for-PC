@@ -323,7 +323,7 @@ def repack_xorriso_args(out_iso, tree, stamp, volid, mbr_file):
 
 
 def patch_iso(in_iso, out_iso, repo_root=REPO_ROOT, smc_bin=None, mixer_bin=None,
-              b43_dir=None, fetch_b43=False):
+              b43_dir=None, fetch_b43=False, delete_input=False):
     """Extract an official LineageOS-for-PC ISO, patch lineage/system.img + GRUB menus, and repack."""
     if not shutil.which("xorriso"):
         raise RuntimeError(
@@ -345,6 +345,8 @@ def patch_iso(in_iso, out_iso, repo_root=REPO_ROOT, smc_bin=None, mixer_bin=None
             check=True,
             capture_output=True,
         )
+        if delete_input:
+            in_iso.unlink(missing_ok=True)
         # Ensure extracted files/dirs are writable by the current non-root user.
         for entry in [tree, *tree.rglob("*")]:
             if entry.is_symlink():
@@ -394,6 +396,8 @@ def main():
                     help="Download & extract Broadcom BCM4331 b43 firmware automatically (recommended)")
     ap.add_argument("--smc-bin", type=Path, help="Prebuilt static pc-mbp101-smc binary")
     ap.add_argument("--mixer-bin", type=Path, help="Prebuilt static pc-mbp101-mixer binary")
+    ap.add_argument("--delete-input", action="store_true",
+                    help="Delete input .iso right after extraction to save disk space in CI")
     args = ap.parse_args()
 
     if bool(args.input) == bool(args.system_only):
@@ -416,6 +420,7 @@ def main():
             mixer_bin=args.mixer_bin,
             b43_dir=args.b43_dir,
             fetch_b43=args.fetch_b43,
+            delete_input=args.delete_input,
         )
     print(f"{out}: {out.stat().st_size >> 20} MiB")
 

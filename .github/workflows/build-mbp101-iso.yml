@@ -1,0 +1,216 @@
+name: Build & Release MacBookPro10,1 Bootable ISO
+
+on:
+  push:
+    branches:
+      - arena/560550ae-lineage-os-for-pc
+      - main
+    paths:
+      - '.github/workflows/build-mbp101-iso.yml'
+      - 'iso/patch_official_iso.py'
+      - 'addons/make_mbp101_addon.py'
+      - 'mbp101/**'
+      - 'firmware/**'
+  workflow_dispatch:
+    inputs:
+      upstream_version:
+        description: 'Official upstream release timestamp (or "auto" to read lineage-pc-updates/updates.json)'
+        required: false
+        default: 'auto'
+      editions:
+        description: 'Which official ISO editions to build (both, gapps, or microg)'
+        required: false
+        default: 'both'
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Build OTA Addon & Create Release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      editions_json: ${{ steps.meta.outputs.editions_json }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build & test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 gcc g++ make bzip2 curl jq e2fsprogs
+
+      - name: Run unit & integration test suites
+        run: |
+          export PATH="$PATH:/sbin:/usr/sbin"
+          python3 kernel/test_kconfig.py
+          python3 mbp101/test_mbp101.py
+          python3 power/test_power_mbp101.py
+          python3 sensors/test_sensors_mbp101.py
+          python3 vulkan/test_vulkan_pc.py
+          python3 addons/test_mbp101_addon.py
+          python3 iso/test_patch_official_iso.py
+
+      - name: Resolve latest official upstream version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.upstream_version || 'auto' }}
+          INPUT_EDITIONS: ${{ inputs.editions || 'both' }}
+        run: |
+          set -euo pipefail
+          if [ "$INPUT_VERSION" = "auto" ] || [ -z "$INPUT_VERSION" ]; then
+            VER=$(curl -fsSL https://raw.githubusercontent.com/mateusseiboth/lineage-pc-updates/main/updates.json | jq -r '.updates.gapps.version')
+          else
+            VER="$INPUT_VERSION"
+          fi
+          TAG="mbp101-${VER}"
+          case "$INPUT_EDITIONS" in
+            gapps)  ED_JSON='["gapps"]' ;;
+            microg) ED_JSON='["microg"]' ;;
+            *)      ED_JSON='["microg","gapps"]' ;;
+          esac
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "editions_json=${ED_JSON}" >> "$GITHUB_OUTPUT"
+          echo "Resolved upstream version=${VER}, tag=${TAG}, editions=${ED_JSON}"
+
+      - name: Build persistent OTA overlay (00-mbp101.img + mbp101-addon.zip)
+        run: |
+          export PATH="$PATH:/sbin:/usr/sbin"
+          mkdir -p dist
+          ./firmware/fetch_b43_firmware.sh /tmp/b43-fw
+          python3 addons/make_mbp101_addon.py --b43-dir /tmp/b43-fw/b43 -o dist/00-mbp101.img
+          python3 addons/make_mbp101_addon.py --b43-dir /tmp/b43-fw/b43 --zip -o dist/mbp101-addon.zip
+          (cd dist && sha256sum 00-mbp101.img mbp101-addon.zip > addon-sha256sums.txt)
+
+      - name: Create or update GitHub Release & upload OTA persistence pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VER: ${{ steps.meta.outputs.version }}
+        run: |
+          cat > /tmp/release-notes.md <<EOF
+          ## LineageOS 24.0 (Android 17) for MacBook Pro Early 2013 15" (\`MacBookPro10,1\`) — Official Base \`${VER}\`
+
+          Out-of-the-box bootable Live & Installer ISO images for **Apple MacBook Pro 15-inch Retina Early 2013 (\`MacBookPro10,1\`, 16GB RAM / 512GB SSD)** built directly on top of \`mateusseiboth\`'s official LineageOS 24.0 (\`${VER}\`) release, **keeping official upstream OTA updates 100% intact**.
+
+          ### Included Hardware & Policy Support
+          - **Automatic \`MacBookPro10,1\` DMI detection** (strict no-op on other PCs)
+          - **NVIDIA GeForce GT 650M safe power-off** via \`apple-gmux\` + \`gpu-power-prefs\` (\`IGD\`) + \`vgaswitcheroo OFF\` (persists across S3 sleep/resume)
+          - **Out-of-the-box Broadcom \`BCM4331\` Wi-Fi** (\`b43\` HT-PHY r29 firmware pre-installed in both \`system.img\` and \`00-mbp101.img\`)
+          - **Cirrus Logic \`CS4206\` quad-speaker audio & dual mics**, **Retina \`240 dpi\` scaling**, **Mesa \`crocus\` GLES 3.0 + \`intel_hasvk\` Vulkan 1.2**
+          - **Apple SMC \`80%\` battery charge ceiling (\`BCLM\`)**, dual-fan thermal control, keyboard backlight, ambient light sensor adaptive brightness, \`bcm5974\` glass trackpad \`.idc\`, \`XHC1\` S3 spurious-wakeup fix, and **16GB RAM / 512GB SSD** tuning
+          - **Seamless Official Upstream OTAs**: \`00-mbp101.img\` is automatically planted into \`<install_folder>/addons/00-mbp101.img\` on first SSD boot so every future official OTA keeps Wi-Fi, GPU power-off, and policies working automatically.
+
+          ### Flashing to USB
+          - **Balena Etcher (macOS / Windows / Linux)** or **Rufus (Windows)**: Select \`.iso.xz\` directly — no manual extraction required.
+          - **macOS Finder / CLI**: Double-click \`.iso.xz\` (or run \`xz -d *.iso.xz\`), then flash with \`sudo dd if=lineage-pc-*.iso of=/dev/rdiskN bs=4m status=progress\`.
+          - Hold **Option (\`Alt\`)** at power-on and choose **\`EFI Boot\`**.
+          EOF
+
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "LineageOS 24.0 MacBookPro10,1 Out-of-the-Box ISO (${VER})" \
+              --notes-file /tmp/release-notes.md
+          else
+            gh release edit "$TAG" --notes-file /tmp/release-notes.md
+          fi
+          gh release upload "$TAG" dist/00-mbp101.img dist/mbp101-addon.zip dist/addon-sha256sums.txt --clobber
+
+  build-iso:
+    name: Patch & Upload ${{ matrix.edition }} ISO
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: ${{ fromJson(needs.prepare.outputs.editions_json) }}
+    steps:
+      - name: Free runner disk space for 5.3 GB ISO processing
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ISO & ext4 tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 gcc make bzip2 curl aria2 xorriso e2fsprogs xz-utils
+
+      - name: Download & verify official ${{ matrix.edition }} ISO (${{ needs.prepare.outputs.version }})
+        env:
+          EDITION: ${{ matrix.edition }}
+          VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/work
+          cd /tmp/work
+          ISO_NAME="lineage-pc-${EDITION}-${VER}.iso"
+          BASE_URL="https://sourceforge.net/projects/capivaos/files/android-17"
+
+          curl -fL --retry 5 -o "${ISO_NAME}.sha256" "${BASE_URL}/${ISO_NAME}.sha256/download"
+          cat "${ISO_NAME}.sha256"
+
+          curl -fL --retry 5 -C - -o "${ISO_NAME}" "${BASE_URL}/${ISO_NAME}/download"
+          sha256sum -c "${ISO_NAME}.sha256"
+
+      - name: Inject MacBookPro10,1 drivers, BCM4331 firmware & OTA persistence into ISO
+        env:
+          EDITION: ${{ matrix.edition }}
+          VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          export PATH="$PATH:/sbin:/usr/sbin"
+          IN_ISO="/tmp/work/lineage-pc-${EDITION}-${VER}.iso"
+          OUT_NAME="lineage-pc-${EDITION}-${VER}-mbp101.iso"
+          OUT_ISO="/tmp/work/${OUT_NAME}"
+
+          python3 iso/patch_official_iso.py "$IN_ISO" -o "$OUT_ISO" --fetch-b43 --delete-input
+          ls -lh "$OUT_ISO"
+
+          cd /tmp/work
+          sha256sum "${OUT_NAME}" > "${OUT_NAME}.sha256"
+          cat "${OUT_NAME}.sha256"
+
+          echo "Compressing ${OUT_NAME} with multi-threaded xz..."
+          xz -2 -T0 "${OUT_NAME}"
+          ls -lh "${OUT_NAME}.xz"
+          sha256sum "${OUT_NAME}.xz" > "${OUT_NAME}.xz.sha256"
+
+      - name: Upload ${{ matrix.edition }} ISO to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          EDITION: ${{ matrix.edition }}
+          VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd /tmp/work
+          OUT_NAME="lineage-pc-${EDITION}-${VER}-mbp101.iso"
+          XZ_FILE="${OUT_NAME}.xz"
+          XZ_SIZE=$(stat -c '%s' "$XZ_FILE")
+          echo "Compressed ISO size: ${XZ_SIZE} bytes"
+
+          # GitHub Releases caps individual asset files at 2 GiB (2,147,483,648 bytes).
+          if [ "$XZ_SIZE" -lt 2090000000 ]; then
+            gh release upload "$TAG" \
+              "$XZ_FILE" \
+              "${XZ_FILE}.sha256" \
+              "${OUT_NAME}.sha256" \
+              --clobber
+          else
+            split -b 1900M -d -a 2 "$XZ_FILE" "${XZ_FILE}.part-"
+            rm -f "$XZ_FILE"
+            sha256sum "${XZ_FILE}.part-"* > "${XZ_FILE}.parts.sha256"
+            gh release upload "$TAG" \
+              "${XZ_FILE}.part-"* \
+              "${XZ_FILE}.parts.sha256" \
+              "${XZ_FILE}.sha256" \
+              "${OUT_NAME}.sha256" \
+              --clobber
+          fi

@@ -85,13 +85,14 @@ do_early_init() {
 
     prop_set vendor.hwc.drm.force_p3_support 1
 
-    # Ivy Bridge HD 4000 uses Mesa crocus (GLES 3.0) and optional intel_hasvk (Vulkan 1.2).
-    # Upstream's default system.img ships Skylake+ vulkan.intel.so without vulkan.intel_hasvk.so;
-    # keep HWUI on OpenGL ES when hasvk is absent so apps/WebView never hit 0-device ANV errors.
-    if [ ! -f "$VENDOR_DIR/lib64/hw/vulkan.intel_hasvk.so" ]; then
+    # Ivy Bridge HD 4000 implements OpenGL ES 3.0 (Mesa crocus) and Vulkan 1.2 (Mesa intel_hasvk),
+    # whereas Android 17's SkiaVK HWUI targets Vulkan 1.3+. Always default HWUI to Mesa crocus
+    # OpenGL ES on MacBookPro10,1 (unless overridden via persist.vendor.pc.mbp.vulkan_hwui=1), while
+    # keeping vulkan.intel_hasvk.so available for Vulkan 1.1/1.2 apps and games.
+    if [ "$(prop_get persist.vendor.pc.mbp.vulkan_hwui 0)" != "1" ]; then
         prop_set ro.hwui.use_vulkan false
         prop_set debug.hwui.renderer opengl
-        log "vulkan.intel_hasvk.so absent; selecting Mesa crocus OpenGL ES for HWUI"
+        log "configured SkiaGL (Mesa crocus OpenGL ES 3.0) for Ivy Bridge Retina HWUI"
     fi
 
     prop_set vendor.pc.mbp101.early_init_done 1
@@ -345,6 +346,15 @@ do_drivers() {
         # Safe path: Intel HD 4000 owns the connected panel. Pin drm_hwcomposer to i915,
         # isolate NVIDIA's DRM/render nodes, disable NVIDIA HDMI audio, and power off GT 650M.
         prop_set vendor.hwc.drm.device "$DEVFS/dri/$igd_card"
+        if [ -z "${MBP_SYSFS:-}" ] && [ -f "$VENDOR_DIR/lib64/hw/vulkan.intel_hasvk.so" ] && \
+           [ -f "$VENDOR_DIR/lib64/hw/vulkan.intel.so" ] && \
+           ! grep -qa "vulkan.intel_hasvk.so" "$VENDOR_DIR/lib64/hw/vulkan.pc.so" 2>/dev/null; then
+            mount -o bind,ro "$VENDOR_DIR/lib64/hw/vulkan.intel_hasvk.so" "$VENDOR_DIR/lib64/hw/vulkan.intel.so" 2>/dev/null || true
+            if [ -f "$VENDOR_DIR/lib/hw/vulkan.intel_hasvk.so" ] && [ -f "$VENDOR_DIR/lib/hw/vulkan.intel.so" ]; then
+                mount -o bind,ro "$VENDOR_DIR/lib/hw/vulkan.intel_hasvk.so" "$VENDOR_DIR/lib/hw/vulkan.intel.so" 2>/dev/null || true
+            fi
+            log "bound vulkan.intel_hasvk.so for Ivy Bridge Vulkan apps"
+        fi
         disable_nvidia_audio_functions
         isolate_nvidia_drm_nodes "$nv_pci"
         power_off_nvidia_dgpu "$nv_pci"

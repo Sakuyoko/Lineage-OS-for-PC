@@ -190,15 +190,14 @@ printf '{tool} %s\\n' "$*" >> "{self.calls_file}"
         self.assertEqual(self.props_file.read_text(), "")
         self.assertFalse(self.calls_file.exists())
 
-    def test_early_init_sets_retina_density_and_detects_hasvk(self):
+    def test_early_init_sets_retina_density_and_crocus_opengl_hwui(self):
         self._set_dmi()
         self.run_mbp101("early-init")
         self.assertEqual(self._get_prop("ro.sf.lcd_density"), "240")
         self.assertEqual(self._get_prop("ro.hwui.use_vulkan"), "false")
 
-        # When vulkan.intel_hasvk.so IS installed in /vendor/lib64/hw, OpenGL fallback is NOT forced.
-        self.props_file.write_text("")
-        (self.vendor / "lib64/hw/vulkan.intel_hasvk.so").write_bytes(b"\x7fELF")
+        # User can opt into experimental Vulkan HWUI via persist.vendor.pc.mbp.vulkan_hwui=1.
+        self.props_file.write_text("persist.vendor.pc.mbp.vulkan_hwui=1\n")
         self.run_mbp101("early-init")
         self.assertEqual(self._get_prop("ro.sf.lcd_density"), "240")
         self.assertIsNone(self._get_prop("ro.hwui.use_vulkan"))
