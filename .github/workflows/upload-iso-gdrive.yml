@@ -1,11 +1,6 @@
 name: Stream Merged Bootable ISO to Google Drive
 
 on:
-  push:
-    branches:
-      - arena/560550ae-lineage-os-for-pc
-    paths:
-      - '.github/workflows/upload-iso-gdrive.yml'
   workflow_dispatch:
     inputs:
       release_tag:
