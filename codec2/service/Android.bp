@@ -1,0 +1,94 @@
+// Codec2 service of the PC: H.264, HEVC, VP8, VP9 and AV1 decoded on the GPU through libpc_vadec
+// (VA-API), and H.264 encoded through libpc_vaenc. One component for each codec the GPU's driver
+// decodes (c2.pc.avc.decoder, c2.pc.hevc.decoder, c2.pc.vp8.decoder, c2.pc.vp9.decoder,
+// c2.pc.av1.decoder) and one if it encodes H.264 (c2.pc.avc.encoder), in its own store (AIDL
+// IComponentStore/pc).
+cc_binary {
+    name: "android.hardware.media.c2-service.pc",
+    vendor: true,
+    relative_install_path: "hw",
+
+    init_rc: ["android.hardware.media.c2-service.pc.rc"],
+    vintf_fragments: ["android.hardware.media.c2-service.pc.xml"],
+
+    // AIDL IComponentStore (V1, as the default service) and the Codec2 libraries.
+    defaults: ["libcodec2-aidl-defaults"],
+
+    srcs: [
+        "PcCodecTraits.cpp",
+        "PcComponentBase.cpp",
+        "PcComponentFactories.cpp",
+        "PcComponentStore.cpp",
+        "PcDecoder.cpp",
+        "PcDecoderInterface.cpp",
+        "PcEncoder.cpp",
+        "PcEncoderInterface.cpp",
+        "PcInputFrames.cpp",
+        "PcInputScanner.cpp",
+        "PcOutputBlocks.cpp",
+        "PcProber.cpp",
+        "PcRenderNodes.cpp",
+        "main.cpp",
+    ],
+
+    header_libs: [
+        "libarect_headers",
+        "libhardware_headers",
+        "libnativewindow_headers",
+        "libpc_vadec_headers",
+        "libpc_vaenc_headers",
+        "libsystem_headers",
+    ],
+
+    shared_libs: [
+        "libavservices_minijail",
+        "libbinder_ndk",
+        "libcodec2_soft_common",
+        "libcutils",
+        "libpc_vadec",
+        "libpc_vaenc",
+        "libstagefright_foundation",
+        "libui",
+        "libutils",
+    ],
+
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+
+    required: [
+        "android.hardware.media.c2-pc-seccomp_policy",
+        "pc_media_codecs_c2.xml",
+    ],
+
+    enabled: false,
+    arch: {
+        x86_64: {
+            enabled: true,
+        },
+    },
+}
+
+// minijail's syscall allow list (main.cpp reads this path).
+prebuilt_etc {
+    name: "android.hardware.media.c2-pc-seccomp_policy",
+    vendor: true,
+    sub_dir: "seccomp_policy",
+    src: "seccomp_policy/android.hardware.media.c2-pc-x86_64.policy",
+    required: ["crash_dump.policy"],
+    enabled: false,
+    arch: {
+        x86_64: {
+            enabled: true,
+        },
+    },
+}
+
+// /vendor/etc/media_codecs_c2.xml: the limits MediaCodecList shows for the component.
+prebuilt_etc {
+    name: "pc_media_codecs_c2.xml",
+    filename: "media_codecs_c2.xml",
+    vendor: true,
+    src: "media_codecs_c2.xml",
+}

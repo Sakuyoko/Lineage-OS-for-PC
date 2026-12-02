@@ -1,0 +1,29 @@
+# Apple MacBookPro10,1 (Early 2013 15-inch Retina) hardware & policy hooks.
+# Installed in /vendor/etc/init/mbp101.rc (both in system.img and in the persistent
+# addons/00-mbp101.img overlay) so all hooks keep running even after an official upstream OTA
+# replaces /vendor/etc/init/hw/init.pc.rc with upstream's vanilla file.
+
+on early-init
+    exec - root root -- /system/bin/sh /vendor/bin/pc-mbp101.sh early-init
+
+on init
+    exec - root root -- /system/bin/sh /vendor/bin/pc-mbp101.sh modprobe
+    exec - root root -- /system/bin/sh /vendor/bin/pc-mbp101.sh drivers
+
+on post-fs
+    # Re-verify dGPU isolation & audio unmute if DRM/HDA finished probing asynchronously after init.
+    exec - root root -- /system/bin/sh /vendor/bin/pc-mbp101.sh drivers
+
+on post-fs-data
+    exec_background - root root -- /system/bin/sh /vendor/bin/pc-mbp101.sh audio
+
+on property:sys.boot_completed=1
+    exec_background - root root -- /system/bin/sh /vendor/bin/pc-mbp101.sh wakeup
+    exec_background - root root -- /system/bin/sh /vendor/bin/pc-mbp101.sh audio
+    exec_background - root root -- /system/bin/sh /vendor/bin/pc-mbp101.sh post-boot
+
+on property:persist.sys.pc.power.charge_limit=*
+    exec_background - root root -- /system/bin/sh /vendor/bin/pc-mbp101.sh charge-limit
+
+on property:persist.sys.pc.power.profile=* && property:sys.boot_completed=1
+    exec_background - root root -- /system/bin/sh /vendor/bin/pc-mbp101.sh post-boot

@@ -1,0 +1,10 @@
+# Power settings, set by Settings and read by the Power HAL (device/pc/pc_x86_64/power).
+persist.sys.pc.power.profile u:object_r:pc_power_settings_prop:s0 exact enum balanced saving performance
+persist.sys.pc.power.charge_limit u:object_r:pc_power_settings_prop:s0 exact int
+persist.sys.pc.power.turbo u:object_r:pc_power_settings_prop:s0 exact bool
+persist.sys.pc.power.cstates u:object_r:pc_power_settings_prop:s0 exact enum all light shallow
+persist.sys.pc.power.fan_curve u:object_r:pc_power_settings_prop:s0 exact enum auto quiet cool
+persist.sys.pc.power.pl1_ac u:object_r:pc_power_settings_prop:s0 exact int
+persist.sys.pc.power.pl1_battery u:object_r:pc_power_settings_prop:s0 exact int
+persist.sys.pc.power.pl2_ac u:object_r:pc_power_settings_prop:s0 exact int
+persist.sys.pc.power.pl2_battery u:object_r:pc_power_settings_prop:s0 exact int

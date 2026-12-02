@@ -1,0 +1,79 @@
+From: bashgridgames (issue #29)
+Subject: [PATCH] ASoC: SOF: Surface Pro 7 gets SOF and its two DMICs
+
+The Surface Pro 7's NHLT table is 45 bytes: it announces no DMIC, so
+snd_intel_dspcfg leaves the audio controller to the legacy HDA driver,
+and the internal microphones, DMICs behind the DSP, never show up.
+
+Pick SOF on it by DMI (Icelake table, as for Chromebooks), and tell SOF
+there are two DMICs when the NHLT says none (the 2ch topology, whose DMIC
+PCM is stereo like the audio HAL's input profile). The dmic_num module
+parameter still wins.
+
+Reported in issue #29 of android_device_pc_x86_64.
+
+diff --git a/sound/hda/core/intel-dsp-config.c b/sound/hda/core/intel-dsp-config.c
+index f0a44fd..8f39f8f 100644
+--- a/sound/hda/core/intel-dsp-config.c
++++ b/sound/hda/core/intel-dsp-config.c
+@@ -316,6 +316,14 @@ static const struct config_entry config_table[] = {
+ 					DMI_MATCH(DMI_SYS_VENDOR, "Google"),
+ 				}
+ 			},
++			{
++				/* Its NHLT table is empty, but the microphones are DMICs on the DSP */
++				.ident = "Surface Pro 7",
++				.matches = {
++					DMI_MATCH(DMI_SYS_VENDOR, "Microsoft Corporation"),
++					DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "Surface Pro 7"),
++				}
++			},
+ 			{}
+ 		}
+ 	},
+diff --git a/sound/soc/sof/intel/hda.c b/sound/soc/sof/intel/hda.c
+index dc85903..8ff3a97 100644
+--- a/sound/soc/sof/intel/hda.c
++++ b/sound/soc/sof/intel/hda.c
+@@ -20,6 +20,7 @@
+ 
+ #include <linux/acpi.h>
+ #include <linux/debugfs.h>
++#include <linux/dmi.h>
+ #include <linux/module.h>
+ #include <linux/soundwire/sdw.h>
+ #include <linux/soundwire/sdw_intel.h>
+@@ -543,6 +544,19 @@ out:
+ 	return ret;
+ }
+ 
++/* Machines whose NHLT table does not announce the DMICs they have: their number of microphones */
++static const struct dmi_system_id dmic_num_quirks[] = {
++	{
++		.ident = "Surface Pro 7",
++		.matches = {
++			DMI_MATCH(DMI_SYS_VENDOR, "Microsoft Corporation"),
++			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "Surface Pro 7"),
++		},
++		.driver_data = (void *)2,
++	},
++	{}
++};
++
+ static int check_dmic_num(struct snd_sof_dev *sdev)
+ {
+ 	struct sof_intel_hda_dev *hdev = sdev->pdata->hw_pdata;
+@@ -555,6 +569,13 @@ static int check_dmic_num(struct snd_sof_dev *sdev)
+ 
+ 	dev_info(sdev->dev, "DMICs detected in NHLT tables: %d\n", dmic_num);
+ 
++	if (!dmic_num) {
++		const struct dmi_system_id *quirk = dmi_first_match(dmic_num_quirks);
++
++		if (quirk)
++			dmic_num = (int)(long)quirk->driver_data;
++	}
++
+ 	/* allow for module parameter override */
+ 	if (dmic_num_override != -1) {
+ 		dev_dbg(sdev->dev,

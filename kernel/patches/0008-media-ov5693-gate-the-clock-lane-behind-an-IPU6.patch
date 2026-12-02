@@ -1,0 +1,119 @@
+From: Mateus Seiboth
+Subject: [PATCH] media: ov5693: gate the clock lane behind an IPU6
+
+The front camera of the Surface Go 4, Pro 7+ and Pro 8 (OV5693 behind an
+IPU6) delivers a few frames and then stops with "stream stop time out",
+unless the sensor gates its MIPI clock lane (bit 5 of MIPI_CTRL00, 0x4800)
+before it starts to stream.
+
+All of them announce it as INT33BE, the same id the IPU3 Surfaces use, where
+the camera works without it. So ipu-bridge marks the endpoint
+"clock-noncontinuous" when the bridge is an IPU6, and the driver gates the
+clock lane when it finds that.
+
+The register was found by the linux-surface project
+(https://github.com/linux-surface/kernel/pull/180, Lois Breant); that change
+picks the sensor by OVTI5693, which these machines do not have.
+Reported in issue #19 of android_device_pc_x86_64.
+
+--- a/drivers/media/i2c/ov5693.c
++++ b/drivers/media/i2c/ov5693.c
+@@ -35,6 +35,11 @@
+ #define OV5693_STOP_STREAMING			0x00
+ #define OV5693_SW_RESET				0x01
+ 
++/* MIPI transmitter control */
++#define OV5693_MIPI_CTRL00_REG			CCI_REG8(0x4800)
++/* Gate the clock lane when there is no packet to transmit */
++#define OV5693_MIPI_CTRL00_CLOCK_LANE_GATE	BIT(5)
++
+ #define OV5693_REG_CHIP_ID			CCI_REG16(0x300a)
+ /* Yes, this is right. The datasheet for the OV5693 gives its ID as 0x5690 */
+ #define OV5693_CHIP_ID				0x5690
+@@ -144,6 +149,9 @@
+ 	struct regulator_bulk_data supplies[OV5693_NUM_SUPPLIES];
+ 	struct clk *xvclk;
+ 
++	/* The receiver wants a non-continuous CSI-2 clock */
++	bool clock_noncontinuous;
++
+ 	struct ov5693_mode {
+ 		struct v4l2_rect crop;
+ 		struct v4l2_mbus_framefmt format;
+@@ -611,6 +619,11 @@
+ {
+ 	int ret = 0;
+ 
++	if (enable && ov5693->clock_noncontinuous)
++		cci_update_bits(ov5693->regmap, OV5693_MIPI_CTRL00_REG,
++				OV5693_MIPI_CTRL00_CLOCK_LANE_GATE,
++				OV5693_MIPI_CTRL00_CLOCK_LANE_GATE, &ret);
++
+ 	cci_write(ov5693->regmap, OV5693_SW_STREAM_REG,
+ 		  enable ? OV5693_START_STREAMING : OV5693_STOP_STREAMING,
+ 		  &ret);
+@@ -1259,6 +1272,9 @@
+ 		goto out_free_bus_cfg;
+ 	}
+ 
++	ov5693->clock_noncontinuous = bus_cfg.bus.mipi_csi2.flags &
++				      V4L2_MBUS_CSI2_NONCONTINUOUS_CLOCK;
++
+ out_free_bus_cfg:
+ 	v4l2_fwnode_endpoint_free(&bus_cfg);
+ 
+--- a/drivers/media/pci/intel/ipu-bridge.c
++++ b/drivers/media/pci/intel/ipu-bridge.c
+@@ -15,6 +15,7 @@
+ #include <linux/workqueue.h>
+ 
+ #include <media/ipu-bridge.h>
++#include <media/ipu6-pci-table.h>
+ #include <media/v4l2-fwnode.h>
+ 
+ #define ADEV_DEV(adev) ACPI_PTR(&((adev)->dev))
+@@ -407,6 +408,21 @@
+ }
+ EXPORT_SYMBOL_NS_GPL(ipu_bridge_parse_ssdb, "INTEL_IPU_BRIDGE");
+ 
++/*
++ * The OV5693 behind an IPU6 stops after a few frames ("stream stop time out")
++ * unless it gates its clock lane. The same sensor behind an IPU3 does not need
++ * it, and both are INT33BE.
++ */
++static bool ipu_bridge_clock_noncontinuous(struct ipu_bridge *bridge,
++					   const struct ipu_sensor_config *cfg)
++{
++	if (strcmp(cfg->hid, "INT33BE"))
++		return false;
++
++	return dev_is_pci(bridge->dev) &&
++	       pci_match_id(ipu6_pci_tbl, to_pci_dev(bridge->dev));
++}
++
+ static void ipu_bridge_create_fwnode_properties(
+ 	struct ipu_sensor *sensor,
+ 	struct ipu_bridge *bridge,
+@@ -487,6 +503,11 @@
+ 			cfg->link_freqs,
+ 			cfg->nr_link_freqs);
+ 
++	if (cfg->nr_link_freqs > 0 &&
++	    ipu_bridge_clock_noncontinuous(bridge, cfg))
++		sensor->ep_properties[4] =
++			PROPERTY_ENTRY_BOOL("clock-noncontinuous");
++
+ 	sensor->ipu_properties[0] = PROPERTY_ENTRY_U32_ARRAY_LEN(
+ 					sensor->prop_names.data_lanes,
+ 					bridge->data_lanes, sensor->lanes);
+--- a/include/media/ipu-bridge.h
++++ b/include/media/ipu-bridge.h
+@@ -141,7 +141,7 @@
+ 	const char *vcm_type;
+ 
+ 	struct ipu_property_names prop_names;
+-	struct property_entry ep_properties[5];
++	struct property_entry ep_properties[6];
+ 	struct property_entry dev_properties[5];
+ 	struct property_entry ipu_properties[3];
+ 	struct property_entry ivsc_properties[1];

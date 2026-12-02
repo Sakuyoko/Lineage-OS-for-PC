@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Copyright (C) 2026 The LineageOS Project
+     SPDX-License-Identifier: Apache-2.0
+     The decoders and the encoder of codec2/service. Whether one comes before the platform's software
+     component is in PcComponentStore.cpp (a rank="N" attribute here overrides it), and each is listed
+     only when the driver of some render node does its work.
+     The limits are the ones of the highest level each component declares (H.264 5.1, HEVC 5.2, VP9 5,
+     AV1 5.3; VP8 has no levels, so it takes the VP9 numbers), in 16x16 blocks. Only 8-bit 4:2:0 is
+     declared: no HEVC Main 10, VP9 profile 2 or AV1 10-bit. The smallest size is AMD's: radeonsi
+     refuses less than 64x64 for H.264 and HEVC and takes 16x16 for the others. What the GPU itself can
+     do is asked of the driver (pc_vadec_query_caps, which narrows the sizes the component accepts) but
+     this file is static, so the sizes here are the ceiling; there are no performance points because
+     none was measured.
+     The encoder (H.264, from pc_vaenc_query on the AMD 5600G): 128x128 to 4096x4096, even sizes.
+     Its stream says level 5.2 at most, whose frame holds 36864 blocks (4096x2304): the 4096x4096 of the
+     size limit is what the driver takes, not a level 5.2 picture. Its blocks per second are the level
+     5.2 ones. The bit rates are the library's CBR and VBR (the VBR is the driver's, so a driver
+     without one has to take it out); constant quality is not offered, and neither is intra-refresh
+     (no Feature line for it), nor B frames or temporal layers. -->
+<MediaCodecs>
+    <Decoders>
+        <MediaCodec name="c2.pc.avc.decoder" type="video/avc">
+            <Limit name="size" min="64x64" max="4096x4096" />
+            <Limit name="alignment" value="2x2" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="block-count" range="16-36864" />
+            <Limit name="blocks-per-second" range="1-983040" />
+            <Limit name="bitrate" range="1-240000000" />
+            <Feature name="adaptive-playback" />
+        </MediaCodec>
+        <MediaCodec name="c2.pc.hevc.decoder" type="video/hevc">
+            <!-- profiles and levels:  ProfileMain, ProfileMainStill : MainTierLevel52, HighTierLevel52 -->
+            <Limit name="size" min="64x64" max="4096x4096" />
+            <Limit name="alignment" value="2x2" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="block-count" range="16-34816" />
+            <Limit name="blocks-per-second" range="1-4177920" />
+            <Limit name="bitrate" range="1-240000000" />
+            <Feature name="adaptive-playback" />
+        </MediaCodec>
+        <MediaCodec name="c2.pc.vp8.decoder" type="video/x-vnd.on2.vp8">
+            <Limit name="size" min="16x16" max="4096x4096" />
+            <Limit name="alignment" value="1x1" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="block-count" range="1-34816" />
+            <Limit name="blocks-per-second" range="1-1044480" />
+            <Limit name="bitrate" range="1-60000000" />
+            <Feature name="adaptive-playback" />
+        </MediaCodec>
+        <MediaCodec name="c2.pc.vp9.decoder" type="video/x-vnd.on2.vp9">
+            <!-- profiles and levels:  Profile0 : Level5 -->
+            <Limit name="size" min="16x16" max="4096x4096" />
+            <Limit name="alignment" value="1x1" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="block-count" range="1-34816" />
+            <Limit name="blocks-per-second" range="1-1044480" />
+            <Limit name="bitrate" range="1-60000000" />
+            <Feature name="adaptive-playback" />
+        </MediaCodec>
+        <MediaCodec name="c2.pc.av1.decoder" type="video/av01">
+            <!-- profiles and levels:  Profile0 : Level53 -->
+            <Limit name="size" min="16x16" max="4096x4096" />
+            <Limit name="alignment" value="1x1" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="block-count" range="1-34816" />
+            <Limit name="blocks-per-second" range="1-4595712" />
+            <Limit name="bitrate" range="1-240000000" />
+            <Feature name="adaptive-playback" />
+        </MediaCodec>
+    </Decoders>
+    <Encoders>
+        <MediaCodec name="c2.pc.avc.encoder" type="video/avc">
+            <!-- profiles and levels:  ProfileHigh : Level3 to Level52 -->
+            <Limit name="size" min="128x128" max="4096x4096" />
+            <Limit name="alignment" value="2x2" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="block-count" range="64-65536" />
+            <Limit name="blocks-per-second" range="1-2073600" />
+            <Limit name="frame-rate" range="1-240" />
+            <Limit name="bitrate" range="1-240000000" />
+            <Feature name="bitrate-modes" value="VBR,CBR" />
+        </MediaCodec>
+    </Encoders>
+</MediaCodecs>

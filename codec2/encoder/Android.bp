@@ -1,0 +1,64 @@
+// A small VA-API video encoder (H.264) behind a C interface, for the Codec2 service. Written in
+// C++ on libva, not on cros-codecs (its H.264 encoder has no VBR, no RGB input and panics on errors).
+// Not in the image until something asks for it in PRODUCT_PACKAGES.
+cc_library_shared {
+    name: "libpc_vaenc",
+    vendor: true,
+    srcs: [
+        "src/H264Headers.cpp",
+        "src/VaDevice.cpp",
+        "src/VaEncoder.cpp",
+        "src/pc_vaenc.cpp",
+    ],
+    local_include_dirs: [
+        "include",
+        "src",
+    ],
+    export_include_dirs: ["include"],
+    shared_libs: [
+        "liblog",
+        "libva",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+    enabled: false,
+    arch: {
+        x86_64: {
+            enabled: true,
+        },
+    },
+}
+
+// Encodes a moving picture from gralloc buffers through the library. Not in the image: for trying a
+// driver.
+cc_binary {
+    name: "pc_vaenc_try",
+    vendor: true,
+    srcs: ["tools/pc_vaenc_try.cpp"],
+    local_include_dirs: ["include"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+    header_libs: ["libhardware_headers"],
+    shared_libs: [
+        "libpc_vaenc",
+        "libui",
+        "libutils",
+    ],
+    enabled: false,
+    arch: {
+        x86_64: {
+            enabled: true,
+        },
+    },
+}
+
+// The library's C header, for what links libpc_vaenc.
+cc_library_headers {
+    name: "libpc_vaenc_headers",
+    vendor: true,
+    export_include_dirs: ["include"],
+}

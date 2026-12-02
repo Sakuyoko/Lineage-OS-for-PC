@@ -1,0 +1,29 @@
+// Mesa's VA-API drivers all live in libgallium_dri.so. aospext links them with a make rule
+// that Soong does not track, so the links never reached system.img; declare them here.
+install_symlink {
+    name: "pc_radeonsi_drv_video",
+    vendor: true,
+    installed_location: "lib64/radeonsi_drv_video.so",
+    symlink_target: "libgallium_dri.so",
+}
+
+install_symlink {
+    name: "pc_r600_drv_video",
+    vendor: true,
+    installed_location: "lib64/r600_drv_video.so",
+    symlink_target: "libgallium_dri.so",
+}
+
+install_symlink {
+    name: "pc_nouveau_drv_video",
+    vendor: true,
+    installed_location: "lib64/nouveau_drv_video.so",
+    symlink_target: "libgallium_dri.so",
+}
+
+install_symlink {
+    name: "pc_virtio_gpu_drv_video",
+    vendor: true,
+    installed_location: "lib64/virtio_gpu_drv_video.so",
+    symlink_target: "libgallium_dri.so",
+}

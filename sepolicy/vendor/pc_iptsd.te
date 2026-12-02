@@ -1,0 +1,20 @@
+# pc-iptsd.sh (touch/): finds the IPTS touch screen's hidraw node on a Surface and hands it to iptsd.
+type pc_iptsd, domain;
+type pc_iptsd_exec, exec_type, vendor_file_type, file_type;
+
+init_daemon_domain(pc_iptsd)
+
+allow pc_iptsd vendor_shell_exec:file rx_file_perms;
+allow pc_iptsd vendor_toolbox_exec:file rx_file_perms;
+
+# /sys/class/dmi/id/sys_vendor (a Surface or not) and /sys/class/hidraw (the nodes).
+r_dir_file(pc_iptsd, sysfs)
+
+# iptsd-check-device opens each node, in iptsd's domain.
+domain_auto_trans(pc_iptsd, iptsd_exec, iptsd)
+
+set_prop(pc_iptsd, vendor_iptsd_prop)
+
+# /sys/power/wake_lock, with a timeout, while iptsd starts on a node it has not seen (#61).
+allow pc_iptsd sysfs_wake_lock:file rw_file_perms;
+allow pc_iptsd self:global_capability2_class_set block_suspend;

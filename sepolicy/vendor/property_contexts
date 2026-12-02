@@ -1,0 +1,36 @@
+# Set by pc-hypervisor.sh when KVM works; init.pc.rc turns it into ro.boot.hypervisor.vm.supported.
+vendor.pc.kvm u:object_r:vendor_pc_kvm_prop:s0 exact bool
+
+# Set by the Power HAL (power/): the profiles this PC can apply, whether a charge limit can be set and
+# the fixed cap when that is all the firmware has. battery_tuned is the HAL's own note across restarts.
+vendor.pc.power.profiles u:object_r:vendor_pc_power_prop:s0 exact string
+vendor.pc.power.charge_limit u:object_r:vendor_pc_power_prop:s0 exact bool
+vendor.pc.power.charge_limit_fixed u:object_r:vendor_pc_power_prop:s0 exact int
+vendor.pc.power.battery_tuned u:object_r:vendor_pc_power_prop:s0 exact bool
+# Turbo, C-states and fan curves this PC can change (1 or 0), its power limits' range ("min,max" in
+# watts, empty without a control) and the firmware's limits found at boot.
+vendor.pc.power.turbo u:object_r:vendor_pc_power_prop:s0 exact bool
+vendor.pc.power.cstates u:object_r:vendor_pc_power_prop:s0 exact bool
+vendor.pc.power.fan_curve u:object_r:vendor_pc_power_prop:s0 exact bool
+vendor.pc.power.pl1 u:object_r:vendor_pc_power_prop:s0 exact string
+vendor.pc.power.pl2 u:object_r:vendor_pc_power_prop:s0 exact string
+vendor.pc.power.pl1_firmware u:object_r:vendor_pc_power_prop:s0 exact int
+vendor.pc.power.pl2_firmware u:object_r:vendor_pc_power_prop:s0 exact int
+
+# Set by pc-iptsd.sh (touch/): the IPTS touch screen's and touch pad's hidraw node; each starts an iptsd.
+vendor.iptsd.touchscreen u:object_r:vendor_iptsd_prop:s0 exact string
+vendor.iptsd.touchpad u:object_r:vendor_iptsd_prop:s0 exact string
+
+# Set by pc-audio.sh (rootdir/): the capture PCM of the built-in microphone, read by the audio HAL.
+vendor.audio.mic.alsa u:object_r:vendor_pc_audio_prop:s0 exact string
+
+# Set by hand (sensors/): the accelerometer's mount matrix ("x1, y1, z1; x2, y2, z2; x3, y3, z3"),
+# read by the sensors HAL before the one in sysfs.
+persist.vendor.pc.sensors.accel_mount_matrix u:object_r:vendor_pc_sensors_prop:s0 exact string
+
+# drm_hwcomposer runtime properties (e.g. vendor.hwc.drm.device pinned to i915 on dual-GPU MacBookPro10,1).
+vendor.hwc. u:object_r:vendor_hwc_prop:s0
+
+# MacBookPro10,1 hardware/policy state properties (mbp101/pc-mbp101.sh).
+vendor.pc.mbp101. u:object_r:vendor_pc_mbp101_prop:s0
+

@@ -1,0 +1,26 @@
+# KVM works on this PC (pc-hypervisor.sh); only init reads it.
+vendor_internal_prop(vendor_pc_kvm_prop)
+
+# What the Power HAL (power/) found this PC can do; Settings reads it to show its options.
+vendor_restricted_prop(vendor_pc_power_prop)
+get_prop(system_app, vendor_pc_power_prop)
+
+# The hidraw nodes of the IPTS touch screen and touch pad, set by pc-iptsd.sh; init starts iptsd on them.
+vendor_internal_prop(vendor_iptsd_prop)
+
+# The PCM of the built-in microphone ("CARD_0_DEV_6"), set by pc-audio.sh; the audio HAL opens it.
+vendor_internal_prop(vendor_pc_audio_prop)
+get_prop(hal_audio_default, vendor_pc_audio_prop)
+
+# The accelerometer's mount matrix for PCs whose driver or ACPI tables give none or a wrong one,
+# set by hand (setprop as root); the sensors HAL reads it.
+vendor_internal_prop(vendor_pc_sensors_prop)
+get_prop(hal_sensors_pc, vendor_pc_sensors_prop)
+
+# drm_hwcomposer device/display selection properties (read by composer-drm).
+vendor_internal_prop(vendor_hwc_prop)
+get_prop(hal_graphics_composer_default, vendor_hwc_prop)
+
+# MacBookPro10,1 boot/policy status properties (set by pc-mbp101.sh).
+vendor_internal_prop(vendor_pc_mbp101_prop)
+

@@ -1,0 +1,98 @@
+# LineageOS for PCs (androidboot.hardware=pc).
+
+on early-init
+    # init.rc clears the kernel's module loader; drivers that load helpers by name need it back
+    # (iwlwifi's iwlmvm, which makes wlan0, and Intel sound's machine drivers).
+    write /proc/sys/kernel/modprobe /vendor/bin/pc-modprobe.sh
+    # Hardware-specific early display/compositor policy (e.g. MacBookPro10,1 Retina 240 dpi).
+    exec - root root -- /system/bin/sh /vendor/bin/pc-mbp101.sh early-init
+    # Screen density: without it SurfaceFlinger falls back to a TV's (213), and a 1080p laptop screen
+    # shows everything a third bigger. 160 draws a PC's pixels 1:1; androidboot.lcd_density=N on the
+    # kernel command line picks another, and Settings > Display size still scales from it.
+    setprop ro.sf.lcd_density ${ro.boot.lcd_density:-160}
+
+on post-fs
+    # Modules no uevent asks for and unblocked radios before the framework starts (pc-drivers.sh).
+    exec - root root -- /system/bin/sh /vendor/bin/pc-drivers.sh
+    # The analog sound card as card 0 and its levels up, once the codecs answer (pc-audio.sh).
+    exec_background - root root -- /system/bin/sh /vendor/bin/pc-audio.sh
+
+on fs
+    # pc-init (the initrd) mounted the system and /data before Android started; there is nothing left
+    # for fs_mgr to mount and /data is not encrypted.
+    setprop ro.crypto.state unsupported
+    # What mount_all queues on an unencrypted /data: init.rc starts class main and late_start on it.
+    trigger nonencrypted
+
+# Linux terminal (AVF): non-protected VMs on KVM, when VT-x/AMD-V is enabled (pc-hypervisor.sh). An
+# androidboot.hypervisor.* argument on the kernel command line is set first and wins.
+on post-fs
+    setprop ro.boot.hypervisor.protected_vm.supported false
+    exec_start pc-hypervisor
+
+on property:vendor.pc.kvm=true
+    setprop ro.boot.hypervisor.vm.supported true
+    setprop hypervisor.memory_reclaim.supported true
+
+# Inside a VM the screen stays on: QEMU's virtio-gpu does not come back from suspend, and the screen
+# would freeze once Android slept after the screen timeout.
+# Touchpads no longer wake the PC from sleep (pc-wakeup.sh), once every driver has bound.
+on property:sys.boot_completed=1
+    exec_background - root root -- /system/bin/sh /vendor/bin/pc-wakeup.sh
+    exec_background - root root -- /system/bin/sh /vendor/bin/pc-tablet.sh
+
+on property:sys.boot_completed=1 && property:vendor.pc.guest=true
+    exec - system system -- /system/bin/svc power stayon true
+
+service pc-hypervisor /vendor/bin/pc-hypervisor.sh
+    user system
+    group system
+    oneshot
+    disabled
+
+# Wi-Fi without a vendor HAL: the framework starts the supplicant and adds wlan0 through its HAL, with
+# /data/vendor/wifi/wpa/wpa_supplicant.conf made from our template (wifi/wpa_supplicant.conf). The
+# supplicant does not open wlan0 itself (no -i): when that failed at boot (a radio still off) it left
+# wlan0's control socket open, and the framework's own add was refused, so Wi-Fi flipped back off.
+service wpa_supplicant /vendor/bin/hw/wpa_supplicant -O/data/vendor/wifi/wpa/sockets -dd -g@android:wpa_wlan0
+    interface aidl android.hardware.wifi.supplicant.ISupplicant/default
+    socket wpa_wlan0 dgram 660 wifi wifi
+    user wifi
+    group system wifi inet keystore
+    capabilities NET_ADMIN NET_RAW
+    oneshot
+    disabled
+
+# Wi-Fi back on when the laptop's Wi-Fi key turns the radio on: Android does not follow rfkill, and
+# Wi-Fi turned on while the key had the radio off stayed off (wifi/pc-radios.sh).
+service pc-radios /vendor/bin/pc-radios.sh
+    user root
+    group root
+    disabled
+
+on property:sys.boot_completed=1
+    start pc-radios
+
+on post-fs-data
+    mkdir /data/vendor/wifi 0770 wifi wifi
+    mkdir /data/vendor/wifi/wpa 0770 wifi wifi
+    mkdir /data/vendor/wifi/wpa/sockets 0770 wifi wifi
+    exec - root root -- /system/bin/sh /vendor/bin/pc-bootlog.sh /metadata/pc-logs
+    start pc_bootlog
+
+# Logs of every boot in the install folder (metadata/pc-logs, readable from the PC's other system): all
+# buffers, kernel included, from early on, so a boot that never reaches the screen is logged too. 4 MB a
+# file, 4 files a boot, the last three boots (pc-bootlog.sh, which also lets the Diagnostics app read them:
+# hence the umask).
+service pc_bootlog /system/bin/sh -c "umask 027; exec logcat -b all -v threadtime -f /metadata/pc-logs/boot-1/logcat.txt -r 4096 -n 3"
+    user root
+    group root log
+    oneshot
+    disabled
+
+# Debug (androidboot.pc.adb=1, the GRUB "adb over network" entry): adb on TCP 5555 from boot, for a PC
+# without serial port. Set before AdbService starts, so it reads adb as on; the person still approves
+# the computer's key on screen.
+on post-fs-data && property:ro.boot.pc.adb=1
+    setprop persist.sys.usb.config adb
+    setprop service.adb.tcp.port 5555

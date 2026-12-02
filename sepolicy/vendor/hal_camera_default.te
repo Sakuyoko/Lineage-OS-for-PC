@@ -1,0 +1,4 @@
+# The camera HAL allocates and maps its frame buffers through our gralloc (minigbm_gbm_mesa): the
+# allocator and the AIDL mapper, both looked up in servicemanager.
+hal_client_domain(hal_camera_default, hal_graphics_allocator)
+allow hal_camera_default hal_graphics_mapper_service:service_manager find;

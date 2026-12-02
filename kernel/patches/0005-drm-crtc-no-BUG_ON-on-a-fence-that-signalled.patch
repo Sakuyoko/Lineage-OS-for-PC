@@ -1,0 +1,30 @@
+From: bashgridgames (issue #22)
+Subject: [PATCH] drm/crtc: no BUG_ON on a fence that signalled meanwhile
+
+dma_fence_driver_name() checks that a fence has not signalled and has
+ops, then fence_to_crtc() reads fence->ops again inside BUG_ON(). When the
+out-fence signals in between, ops is already detached and the kernel
+panics ("kernel BUG at drivers/gpu/drm/drm_crtc.c:161", from
+sync_file_ioctl in surfaceflinger), about 10 s after the UI first shows on
+vmwgfx.
+
+Drop the BUG_ON: extern_lock still points into the CRTC, which outlives
+its fences.
+
+Reported in issue #22 of android_device_pc_x86_64.
+
+--- a/drivers/gpu/drm/drm_crtc.c
++++ b/drivers/gpu/drm/drm_crtc.c
+@@ -158,7 +158,11 @@
+ 
+ static struct drm_crtc *fence_to_crtc(struct dma_fence *fence)
+ {
+-	BUG_ON(rcu_access_pointer(fence->ops) != &drm_crtc_fence_ops);
++	/*
++	 * No BUG_ON on fence->ops: a signalled fence has its ops detached, and
++	 * dma_fence_driver_name() may have checked it just before it signalled.
++	 * extern_lock still points into the CRTC, which outlives its fences.
++	 */
+ 	return container_of(fence->extern_lock, struct drm_crtc, fence_lock);
+ }
+ 

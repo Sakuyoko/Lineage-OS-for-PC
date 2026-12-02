@@ -1,0 +1,10 @@
+# Our sensors HAL (sensors/): reads the IIO devices' channels in sysfs.
+type hal_sensors_pc, domain;
+hal_server_domain(hal_sensors_pc, hal_sensors)
+
+type hal_sensors_pc_exec, exec_type, vendor_file_type, file_type;
+init_daemon_domain(hal_sensors_pc)
+
+# /sys/bus/iio/devices links to each device's folder under its bus (HID, I2C, ACPI), which genfscon
+# cannot name one by one.
+r_dir_file(hal_sensors_pc, sysfs)

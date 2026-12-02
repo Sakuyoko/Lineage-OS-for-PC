@@ -1,0 +1,158 @@
+From: LineageOS for PCs
+Subject: [PATCH] hwmon: applesmc: expose battery charge limit through SMC key BCLM
+
+Intel MacBooks (including MacBookPro10,1) maintain a persistent battery charge ceiling in
+the SMC key BCLM (ui8, percent). Upstream applesmc does not expose BCLM to sysfs, so
+Power HAL's standard charge_control_end_threshold probe finds no battery charge limiter.
+
+Register a power_supply_ext extension ("applesmc-charge") on BAT0 when the SMC reports a
+BCLM key, mapping POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD (20..100%) to BCLM while
+leaving the in-tree ACPI sbs driver untouched. Because BAT0 may probe after applesmc,
+attachment retries via a delayed work item.
+
+License: GPL-2.0-only (matching drivers/hwmon/applesmc.c).
+---
+diff --git a/drivers/hwmon/applesmc.c b/drivers/hwmon/applesmc.c
+index fc8c4be..4a93811 100644
+--- a/drivers/hwmon/applesmc.c
++++ b/drivers/hwmon/applesmc.c
+@@ -26,6 +26,7 @@
+ #include <linux/timer.h>
+ #include <linux/dmi.h>
+ #include <linux/mutex.h>
++#include <linux/power_supply.h>
+ #include <linux/hwmon-sysfs.h>
+ #include <linux/io.h>
+ #include <linux/leds.h>
+@@ -1270,6 +1271,120 @@ static void applesmc_release_key_backlight(void)
+ 	destroy_workqueue(applesmc_led_wq);
+ }
+ 
++/*
++ * Battery charge ceiling via SMC key BCLM (ui8, percent), exposed on BAT0 as
++ * charge_control_end_threshold through power_supply_register_extension().
++ */
++#define APPLESMC_CHARGE_END_KEY	"BCLM"
++#define APPLESMC_BATTERY	"BAT0"
++#define APPLESMC_CHARGE_TRIES	30
++
++static struct power_supply *applesmc_battery;
++static int applesmc_charge_tries;
++static void applesmc_charge_attach(struct work_struct *work);
++static DECLARE_DELAYED_WORK(applesmc_charge_work, applesmc_charge_attach);
++
++static const enum power_supply_property applesmc_charge_props[] = {
++	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
++};
++
++static int applesmc_charge_get(struct power_supply *psy,
++			       const struct power_supply_ext *ext, void *data,
++			       enum power_supply_property psp,
++			       union power_supply_propval *val)
++{
++	u8 level;
++	int ret;
++
++	if (psp != POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD)
++		return -EINVAL;
++	ret = applesmc_read_key(APPLESMC_CHARGE_END_KEY, &level, 1);
++	if (ret)
++		return ret;
++	val->intval = level;
++	return 0;
++}
++
++static int applesmc_charge_set(struct power_supply *psy,
++			       const struct power_supply_ext *ext, void *data,
++			       enum power_supply_property psp,
++			       const union power_supply_propval *val)
++{
++	u8 level;
++
++	if (psp != POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD)
++		return -EINVAL;
++	if (val->intval < 20 || val->intval > 100)
++		return -EINVAL;
++	level = val->intval;
++	return applesmc_write_key(APPLESMC_CHARGE_END_KEY, &level, 1);
++}
++
++static int applesmc_charge_writeable(struct power_supply *psy,
++				     const struct power_supply_ext *ext,
++				     void *data, enum power_supply_property psp)
++{
++	return psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
++}
++
++static const struct power_supply_ext applesmc_charge_ext = {
++	.name			= "applesmc-charge",
++	.properties		= applesmc_charge_props,
++	.num_properties		= ARRAY_SIZE(applesmc_charge_props),
++	.get_property		= applesmc_charge_get,
++	.set_property		= applesmc_charge_set,
++	.property_is_writeable	= applesmc_charge_writeable,
++};
++
++static void applesmc_charge_attach(struct work_struct *work)
++{
++	struct power_supply *psy;
++	int ret;
++
++	psy = power_supply_get_by_name(APPLESMC_BATTERY);
++	if (!psy) {
++		if (++applesmc_charge_tries < APPLESMC_CHARGE_TRIES)
++			queue_delayed_work(system_dfl_wq, &applesmc_charge_work, 2 * HZ);
++		else
++			pr_info("%s not found, no charge limit\n", APPLESMC_BATTERY);
++		return;
++	}
++	ret = power_supply_register_extension(psy, &applesmc_charge_ext,
++					      &pdev->dev, NULL);
++	if (ret) {
++		pr_warn("charge limit on %s failed: %d\n", APPLESMC_BATTERY, ret);
++		power_supply_put(psy);
++		return;
++	}
++	applesmc_battery = psy;
++	pr_info("charge_control_end_threshold on %s via SMC key %s\n",
++		APPLESMC_BATTERY, APPLESMC_CHARGE_END_KEY);
++}
++
++static void applesmc_create_charge_limit(void)
++{
++	bool has;
++
++	if (applesmc_has_key(APPLESMC_CHARGE_END_KEY, &has) || !has)
++		return;
++	queue_delayed_work(system_dfl_wq, &applesmc_charge_work, 0);
++}
++
++static void applesmc_release_charge_limit(void)
++{
++	cancel_delayed_work_sync(&applesmc_charge_work);
++	if (!applesmc_battery)
++		return;
++	power_supply_unregister_extension(applesmc_battery, &applesmc_charge_ext);
++	power_supply_put(applesmc_battery);
++	applesmc_battery = NULL;
++}
++
+ static int applesmc_dmi_match(const struct dmi_system_id *id)
+ {
+ 	return 1;
+@@ -1374,6 +1489,7 @@ static int __init applesmc_init(void)
+ 		goto out_light_ledclass;
+ 	}
+ 
++	applesmc_create_charge_limit();
+ 	return 0;
+ 
+ out_light_ledclass:
+@@ -1403,6 +1519,7 @@ out_region:
+ 
+ static void __exit applesmc_exit(void)
+ {
++	applesmc_release_charge_limit();
+ 	hwmon_device_unregister(hwmon_dev);
+ 	applesmc_release_key_backlight();
+ 	applesmc_release_light_sensor();

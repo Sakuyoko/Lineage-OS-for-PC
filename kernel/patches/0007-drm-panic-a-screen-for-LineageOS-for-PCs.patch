@@ -1,0 +1,539 @@
+drm/panic: the "pc" screen: the reason in plain words, the facts, the log in colors and a capybara
+
+Selected with CONFIG_DRM_PANIC_SCREEN="pc" or drm.panic_screen=pc. Characters of the kernel's font only:
+nothing to decode, nothing to allocate.
+
+diff --git a/drivers/gpu/drm/drm_panic.c b/drivers/gpu/drm/drm_panic.c
+index d6d3b8d85..cf8172c1b 100644
+--- a/drivers/gpu/drm/drm_panic.c
++++ b/drivers/gpu/drm/drm_panic.c
+@@ -6,6 +6,7 @@
+  * Tux Ascii art taken from cowsay written by Tony Monroe
+  */
+ 
++#include <linux/dmi.h>
+ #include <linux/export.h>
+ #include <linux/font.h>
+ #include <linux/highmem.h>
+@@ -16,9 +17,13 @@
+ #include <linux/linux_logo.h>
+ #include <linux/list.h>
+ #include <linux/math.h>
++#include <linux/mm.h>
+ #include <linux/module.h>
+ #include <linux/overflow.h>
++#include <linux/panic.h>
+ #include <linux/printk.h>
++#include <linux/sched.h>
++#include <linux/timekeeping.h>
+ #include <linux/types.h>
+ #include <linux/utsname.h>
+ #include <linux/zlib.h>
+@@ -811,15 +816,19 @@ static void drm_panic_qr_init(void) {};
+ static void drm_panic_qr_exit(void) {};
+ #endif
+ 
++#include "drm_panic_pc.h"
++
+ enum drm_panic_type {
+ 	DRM_PANIC_TYPE_KMSG,
+ 	DRM_PANIC_TYPE_USER,
+ 	DRM_PANIC_TYPE_QR,
++	DRM_PANIC_TYPE_PC,
+ };
+ 
+ static enum drm_panic_type drm_panic_type = -1;
+ 
+ static const char *drm_panic_type_map[] = {
++	[DRM_PANIC_TYPE_PC] = "pc",
+ 	[DRM_PANIC_TYPE_KMSG] = "kmsg",
+ 	[DRM_PANIC_TYPE_USER] = "user",
+ #if IS_ENABLED(CONFIG_DRM_PANIC_SCREEN_QR_CODE)
+@@ -832,7 +841,7 @@ static int drm_panic_type_set(const char *val, const struct kernel_param *kp)
+ 	unsigned int i;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(drm_panic_type_map); i++) {
+-		if (!strcmp(val, drm_panic_type_map[i])) {
++		if (drm_panic_type_map[i] && !strcmp(val, drm_panic_type_map[i])) {
+ 			drm_panic_type = i;
+ 			return 0;
+ 		}
+@@ -875,13 +884,17 @@ static bool drm_panic_is_format_supported(const struct drm_format_info *format)
+ 	return drm_draw_can_convert_from_xrgb8888(format->format);
+ }
+ 
+-static void draw_panic_dispatch(struct drm_scanout_buffer *sb)
++static void draw_panic_dispatch(struct drm_scanout_buffer *sb, const char *description)
+ {
+ 	switch (drm_panic_type) {
+ 	case DRM_PANIC_TYPE_KMSG:
+ 		draw_panic_screen_kmsg(sb);
+ 		break;
+ 
++	case DRM_PANIC_TYPE_PC:
++		draw_panic_screen_pc(sb, description);
++		break;
++
+ #if IS_ENABLED(CONFIG_DRM_PANIC_SCREEN_QR_CODE)
+ 	case DRM_PANIC_TYPE_QR:
+ 		draw_panic_screen_qr_code(sb);
+@@ -938,7 +951,7 @@ static void draw_panic_plane(struct drm_plane *plane, const char *description)
+ 
+ 	drm_panic_set_description(description);
+ 
+-	draw_panic_dispatch(&sb);
++	draw_panic_dispatch(&sb, description);
+ 	if (plane->helper_private->panic_flush)
+ 		plane->helper_private->panic_flush(plane);
+ 
+diff --git a/drivers/gpu/drm/drm_panic_pc.h b/drivers/gpu/drm/drm_panic_pc.h
+new file mode 100644
+index 000000000..1c2f8c612
+--- /dev/null
++++ b/drivers/gpu/drm/drm_panic_pc.h
+@@ -0,0 +1,328 @@
++/* SPDX-License-Identifier: GPL-2.0 or MIT */
++/*
++ * The "pc" panic screen of LineageOS for PCs: what happened in plain words, what is known about it, the
++ * computer it happened on, the kernel's last messages and, when there is room, a capybara drawn with text.
++ * No picture to decode and no memory to allocate: characters of the kernel's font only.
++ */
++
++#include "drm_panic_pc_art.h"
++
++#define PC_BACKGROUND	0x0b031b
++#define PC_TITLE	0xff5f6e
++#define PC_TEXT		0xe6e0f5
++#define PC_LABEL	0xb094ff
++#define PC_REASON	0xf59836
++#define PC_LOG		0x9a93b0
++#define PC_LOG_MARK	0xffc85a
++#define PC_LOG_BAD	0xff5f6e
++#define PC_RULE		0x301782
++#define PC_ART_TOP	0xc29bff
++#define PC_ART_BOTTOM	0xf59836
++
++#define PC_MIN_COLS	64	/* the text is worth more than the capybara */
++#define PC_LABEL_COLS	11
++#define PC_TITLE_SCALE	3
++#define PC_SCAN_MAX	(128 * 1024)
++
++/* What a panic's reason means to somebody who does not read kernels. The first that matches. */
++static const struct {
++	const char *mark;
++	const char *text;
++} pc_reasons[] = {
++	{ "Attempted to kill init", "Android's first process ended, so the system cannot go on." },
++	{ "Unable to mount root", "The system's files were not found, or the disk cannot be read." },
++	{ "No working init", "The system's files are incomplete or damaged." },
++	{ "Out of memory", "The computer ran out of memory." },
++	{ "deadlocked on memory", "The computer ran out of memory." },
++	{ "achine check", "The processor or the memory reported a hardware error." },
++	{ "ardware error", "The processor or the memory reported a hardware error." },
++	{ "stack-protector", "The kernel's memory was damaged, by a driver or by faulty RAM." },
++	{ "orrupted", "The kernel's memory was damaged, by a driver or by faulty RAM." },
++	{ "hung_task", "A part of the system stopped responding." },
++	{ "lockup", "A processor stopped responding." },
++	{ "LOCKUP", "A processor stopped responding." },
++	{ "sysrq", "This panic was asked for (SysRq)." },
++	{ "Fatal exception", "A driver or the kernel itself made an error it cannot recover from." },
++	{ "", "The kernel found a problem it cannot recover from." },
++};
++
++/* Lines of the log worth a color: the first that matches. */
++static const struct {
++	const char *mark;
++	u32 color;
++} pc_marks[] = {
++	{ "Kernel panic", PC_LOG_BAD },
++	{ "BUG:", PC_LOG_BAD },
++	{ "Oops", PC_LOG_BAD },
++	{ "RIP:", PC_REASON },
++	{ "Call Trace", PC_REASON },
++	{ "WARNING:", PC_LOG_MARK },
++	{ "CPU:", PC_LOG_MARK },
++	{ "Hardware name", PC_LOG_MARK },
++	{ "rror", PC_LOG_MARK },
++	{ "", PC_LOG },
++};
++
++struct pc_screen {
++	struct drm_scanout_buffer *sb;
++	const struct font_desc *font;
++	unsigned int scale;
++	int cw, ch;	/* a character's size on the screen */
++	int margin;
++	int cols;	/* of the text's column */
++	int y;
++	char buf[256];
++};
++
++static u32 pc_color(const struct pc_screen *s, u32 rgb)
++{
++	return drm_draw_color_from_xrgb8888(rgb, s->sb->format->format);
++}
++
++static void pc_rect(struct pc_screen *s, int x, int y, int w, int h, u32 rgb)
++{
++	struct drm_rect r = DRM_RECT_INIT(x, y, w, h);
++
++	if (x >= 0 && y >= 0 && x + w <= s->sb->width && y + h <= s->sb->height)
++		drm_panic_fill(s->sb, &r, pc_color(s, rgb));
++}
++
++/* Characters outside the screen, and those the font does not draw, are left out. */
++static void pc_text(struct pc_screen *s, int x, int y, const char *txt, int len, u32 rgb, int times)
++{
++	unsigned int scale = s->scale * times;
++	int cw = s->font->width * scale, ch = s->font->height * scale;
++	size_t pitch = DIV_ROUND_UP(s->font->width, 8);
++	u32 color = pc_color(s, rgb);
++	int i;
++
++	for (i = 0; i < len; i++, x += cw) {
++		struct drm_rect r = DRM_RECT_INIT(x, y, cw, ch);
++
++		if (x < 0 || y < 0 || x + cw > s->sb->width || y + ch > s->sb->height)
++			return;
++		if (txt[i] > ' ' && txt[i] < 0x7f)
++			drm_panic_blit(s->sb, &r, drm_draw_get_char_bitmap(s->font, txt[i], pitch),
++				       pitch, scale, color);
++	}
++}
++
++/* Text from column @col on, in as many lines as it needs (three at most); moves s->y past it. */
++static void pc_paragraph(struct pc_screen *s, int col, const char *txt, u32 rgb)
++{
++	int room = s->cols - col, len = strlen(txt), line;
++
++	while (len && txt[len - 1] == '\n')
++		len--;
++	for (line = 0; line < 3 && len > 0 && room > 8; line++) {
++		int take = min(len, room), cut = take;
++
++		/* Break at a space when there is one in the line's second half. */
++		while (take < len && cut > room / 2 && txt[cut] != ' ')
++			cut--;
++		take = take < len && cut > room / 2 ? cut : take;
++		pc_text(s, s->margin + col * s->cw, s->y, txt, take, rgb, 1);
++		s->y += s->ch;
++		txt += take;
++		len -= take;
++		while (len > 0 && *txt == ' ') {
++			txt++;
++			len--;
++		}
++	}
++}
++
++static void pc_fact(struct pc_screen *s, const char *label, const char *value)
++{
++	if (!value || !*value)
++		return;
++	pc_text(s, s->margin, s->y, label, strlen(label), PC_LABEL, 1);
++	pc_paragraph(s, PC_LABEL_COLS, value, PC_TEXT);
++}
++
++/* The function the kernel was in, from the newest "RIP: 0010:function+0x..." of the log. */
++static const char *pc_find_rip(struct pc_screen *s)
++{
++	static const char mark[] = "RIP: 0010:";
++	struct kmsg_dump_iter iter;
++	char buf[512];
++	size_t len, seen = 0;
++
++	kmsg_dump_rewind(&iter);
++	while (seen < PC_SCAN_MAX && kmsg_dump_get_buffer(&iter, false, buf, sizeof(buf) - 1, &len)) {
++		char *at, *last = NULL;
++
++		buf[min(len, sizeof(buf) - 1)] = '\0';
++		seen += len;
++		for (at = strstr(buf, mark); at; at = strstr(at + 1, mark))
++			last = at;
++		if (!last)
++			continue;
++		last += sizeof(mark) - 1;
++		strscpy(s->buf, last, min(sizeof(s->buf), strcspn(last, "\n ") + 1));
++		return s->buf;
++	}
++	return NULL;
++}
++
++static void pc_facts(struct pc_screen *s, const char *reason)
++{
++	u64 seconds = ktime_get_boottime_seconds();
++
++	pc_text(s, s->margin, s->y, "Reason", 6, PC_LABEL, 1);
++	pc_paragraph(s, PC_LABEL_COLS, reason && *reason ? reason : "not given", PC_REASON);
++	pc_fact(s, "Where", pc_find_rip(s));
++	scnprintf(s->buf, sizeof(s->buf), "%s (process %d), on processor %d", current->comm, current->pid,
++		  raw_smp_processor_id());
++	pc_fact(s, "Running", s->buf);
++	scnprintf(s->buf, sizeof(s->buf), "%llu min %llu s after it started", seconds / 60, seconds % 60);
++	pc_fact(s, "When", s->buf);
++	scnprintf(s->buf, sizeof(s->buf), "%s %s", utsname()->release, utsname()->version);
++	pc_fact(s, "Kernel", s->buf);
++	scnprintf(s->buf, sizeof(s->buf), "%s", print_tainted());
++	pc_fact(s, "State", s->buf);
++	scnprintf(s->buf, sizeof(s->buf), "%s %s", dmi_get_system_info(DMI_SYS_VENDOR) ?: "",
++		  dmi_get_system_info(DMI_PRODUCT_NAME) ?: "");
++	pc_fact(s, "Computer", s->buf);
++	scnprintf(s->buf, sizeof(s->buf), "%s %s", dmi_get_system_info(DMI_BIOS_VERSION) ?: "",
++		  dmi_get_system_info(DMI_BIOS_DATE) ?: "");
++	pc_fact(s, "Firmware", s->buf);
++	pc_fact(s, "Processor", boot_cpu_data.x86_model_id);
++	scnprintf(s->buf, sizeof(s->buf), "%lu MB", totalram_pages() >> (20 - PAGE_SHIFT));
++	pc_fact(s, "Memory", s->buf);
++}
++
++/* One line of the log, its last row at @y; returns the row above it. */
++static int pc_log_line(struct pc_screen *s, const char *txt, int len, int y, int top)
++{
++	int rows = max(1, DIV_ROUND_UP(len, s->cols)), row, i, j;
++	u32 color = PC_LOG;
++
++	for (i = 0; i < ARRAY_SIZE(pc_marks); i++) {
++		int mark = strlen(pc_marks[i].mark);
++
++		for (j = 0; j + mark <= len && strncmp(txt + j, pc_marks[i].mark, mark); j++)
++			;
++		if (j + mark > len)
++			continue;
++		color = pc_marks[i].color;
++		break;
++	}
++	for (row = rows - 1; row >= 0 && y >= top; row--, y -= s->ch)
++		pc_text(s, s->margin, y, txt + row * s->cols, min(len - row * s->cols, s->cols), color, 1);
++	return y;
++}
++
++/* The newest message at the bottom, going up to @top. */
++static void pc_log(struct pc_screen *s, int top, int bottom)
++{
++	struct kmsg_dump_iter iter;
++	char buf[512];
++	size_t len;
++	int y = bottom - s->ch;
++
++	kmsg_dump_rewind(&iter);
++	while (y >= top && kmsg_dump_get_buffer(&iter, false, buf, sizeof(buf), &len)) {
++		int end = len;
++
++		while (end > 0 && (buf[end - 1] == '\n' || !buf[end - 1]))
++			end--;
++		while (end > 0 && y >= top) {
++			int start = end;
++
++			while (start > 0 && buf[start - 1] != '\n')
++				start--;
++			y = pc_log_line(s, buf + start, end - start, y, top);
++			end = start - 1;
++		}
++	}
++}
++
++static u32 pc_mix(u32 a, u32 b, int i, int n)
++{
++	u32 out = 0;
++	int shift;
++
++	for (shift = 0; shift < 24; shift += 8) {
++		int from = a >> shift & 0xff, to = b >> shift & 0xff;
++
++		out |= (u32)(from + (to - from) * i / max(n, 1)) << shift;
++	}
++	return out;
++}
++
++static int pc_art_cols(const char * const *art, int rows)
++{
++	int i, cols = 0;
++
++	for (i = 0; i < rows; i++)
++		cols = max(cols, (int)strlen(art[i]));
++	return cols;
++}
++
++/* The biggest capybara that leaves the text its columns, on the right; returns the columns left. */
++static int pc_art(struct pc_screen *s)
++{
++	static const struct {
++		const char * const *art;
++		int rows;
++	} sizes[] = {
++		{ pc_art_big, ARRAY_SIZE(pc_art_big) },
++		{ pc_art_small, ARRAY_SIZE(pc_art_small) },
++	};
++	int cols = (s->sb->width - 2 * s->margin) / s->cw, i, row;
++
++	for (i = 0; i < ARRAY_SIZE(sizes); i++) {
++		int width = pc_art_cols(sizes[i].art, sizes[i].rows), rows = sizes[i].rows;
++		int x = s->sb->width - s->margin - width * s->cw, y = ((int)s->sb->height - rows * s->ch) / 2;
++
++		if (cols - width - 3 < PC_MIN_COLS || y < 0)
++			continue;
++		for (row = 0; row < rows; row++)
++			pc_text(s, x, y + row * s->ch, sizes[i].art[row], strlen(sizes[i].art[row]),
++				pc_mix(PC_ART_TOP, PC_ART_BOTTOM, row, rows), 1);
++		return cols - width - 3;
++	}
++	return cols;
++}
++
++static void draw_panic_screen_pc(struct drm_scanout_buffer *sb, const char *reason)
++{
++	static const char title[] = "KERNEL PANIC";
++	static const char * const footer[] = {
++		"Hold the power button to turn the computer off. Please take a photo of this screen.",
++		"After the next start, Diagnostics > Logs usually has this log too. Report it at:",
++		"github.com/mateusseiboth/android_device_pc_x86_64/issues",
++	};
++	/* Too big for the stack; only one panic draws, under the panic lock. */
++	static struct pc_screen s;
++	int i, bottom;
++
++	s.sb = sb;
++	s.font = get_default_font(sb->width, sb->height, NULL, NULL);
++	if (!s.font)
++		return;
++	s.scale = max(1U, min(sb->width / 1920, sb->height / 1080));
++	s.cw = s.font->width * s.scale;
++	s.ch = s.font->height * s.scale;
++	s.margin = 2 * s.cw;
++	s.y = s.margin;
++	pc_rect(&s, 0, 0, sb->width, sb->height, PC_BACKGROUND);
++	s.cols = pc_art(&s);
++
++	pc_text(&s, s.margin, s.y, title, sizeof(title) - 1, PC_TITLE, PC_TITLE_SCALE);
++	s.y += PC_TITLE_SCALE * s.ch + s.ch / 2;
++	for (i = 0; reason && pc_reasons[i].mark[0] && !strstr(reason, pc_reasons[i].mark); i++)
++		;
++	pc_paragraph(&s, 0, pc_reasons[reason ? i : ARRAY_SIZE(pc_reasons) - 1].text, PC_TEXT);
++	s.y += s.ch / 2;
++	pc_facts(&s, reason);
++	s.y += s.ch / 2;
++	pc_rect(&s, s.margin, s.y, s.cols * s.cw, 2 * s.scale, PC_RULE);
++	s.y += s.ch / 2;
++
++	bottom = sb->height - s.margin - ARRAY_SIZE(footer) * s.ch;
++	for (i = 0; i < ARRAY_SIZE(footer); i++)
++		pc_text(&s, s.margin, bottom + i * s.ch, footer[i], min((int)strlen(footer[i]), s.cols), PC_LABEL, 1);
++	pc_log(&s, s.y, bottom - s.ch / 2);
++}
+diff --git a/drivers/gpu/drm/drm_panic_pc_art.h b/drivers/gpu/drm/drm_panic_pc_art.h
+new file mode 100644
+index 000000000..ef165523b
+--- /dev/null
++++ b/drivers/gpu/drm/drm_panic_pc_art.h
+@@ -0,0 +1,111 @@
++/* SPDX-License-Identifier: GPL-2.0 or MIT */
++/* The capybara of the "pc" panic screen, in two sizes (characters). */
++
++static const char * const pc_art_big[] = {
++	"                                                           +{\?!`               .",
++	"                                                         (Un\\(*xt\?,       .,~-\?\?+i!.",
++	"                                                       ILU{--\?-\?{\\*{~\"^^\"l~_-_i;\"`'l^",
++	"                                                      {m*_]]]]]\?-++_\?\?\?\?\?-+ii;\"\",,^ ,'",
++	"                                                     +rI,!~+------_++~~ii!!ll\"\"\"\"^^` ,   \"i]}+\"",
++	"                                                   \"I1}\\ruvvuxj/(}-iI,^^\",:II^^^``'  \"/Ca@$WqQJn-",
++	"                                            \"-*XmoB$$$$$$$$$$$$$$@8#kZUx)+;^'      ]CMB%WQ|1fzJQ0f",
++	"                                      `+*Jk%$$$$$$$$$$@@@$$$$@%8M**oaahhbdq0Yx|]l\\wMoahcil\\XJJCLLw\\",
++	"                                 \"[nmW$$$$$$$$$@@$$$$$$$@%W#ohddkhbqmmdkkddbkhhkbabppY~'[nvvXJLQ0ZX",
++	"                             !fQh8B%8M#*#M&B$$$$$$$$B&#akdddddhhX]\"   .ixdbpppppdpdbw_ ^{fuvzYJLQQt",
++	"                          .rdhwLznrjrnuzYLOmqa%$BW*hbddbbbbbbhU\" \"}tnr\\i ,wbdbdddbdddkQ{ .\?rcXYYYr\"",
++	"                         ]aY[I,,;IIIIIl!i+]jJYJZdbdbkkkbbbbbbk-}0haahhaawzqbdddddddddpbhmt+]funt]'",
++	"                        {B[  ^;;;;;:::^  '\".rLYzUphbkkkbbkkkkbhahbddddddbhbddddddddddddpbhpn_,^.",
++	"                       :8O\?`  ^I;;;;;     \"\?XJYYzzqkbkkbbbkbbbbdbbbbbdddddddbdddbbddbbdddpbhmri",
++	"                       xWYQ/!`',::::\" .^!1uCJYXXXcXbkkkkkkkbbbbbbbbbdddbbbbddddbbbddpppdddddh*#Z('",
++	"                       Y*YLQUr}!,,,,![/vJQLUYYXXzzuZhbkkkkkbbbbbbbbbbbbbbbbbdddddbbaM#ahbdpOQ0waMk*.",
++	"                       \\8YCJCQQLx.!YCQQLCJJUUYYXXzvQhbbbkkkkbkkbbbbbbbbbbbbbbddddddda8@B8W#hZn\?l]u0Y+",
++	"                       `*wULCJJLQ\",0LCJJJJJUUYYYXXcZhbkkkkkkbbbbbbbbbbbbbbbbbbdbbbbdddo8B@$@&k0t`  ,i.",
++	" :{]I'                  \?8LJCCCJ0{ vQJCCCJJUUUYYXXXdkbkkkkkkkkbbbbbbbbbbbbbbbbbbbbbkkdpdhoM8BB*bpt.",
++	"\"ZLzzvnf|]i,             )MQUCCJCJ^!O0LCJUUUUUUUYzZhbbkkkkkkkbbbbbbbbbbbbbddbbbdbbbk#8Mokdppba*dbhC\"",
++	" uQ)xnttfrnccn*{i\"        -kpJULQUI ;*XLQQQLUUUYXOhkkkkkkkbbkkbbbbbbbbbbbbbbbbbhbdddda8$$8MobqpwXUpO,",
++	" lkfXZOOJXur**trccvxt)~\"   'ndmz};+n\\!;!-]{)fYYYmhkkkkbkkkkbkbbbbbbbbbbbbbbbbbba&MokdpbdaB$B8#mZL*\\uj   ..",
++	"  Y0(rn/vYCLQ0Lc}*|\\trvXznt(I;xQQQ0LQQYvrrncYYLdhkkbbbbkkkkbbbbbbkkbbbbbbbbdddbdhB$%#bppXzqW@$Wvrr1[1,   :1;",
++	"  {kfvO{UQXvutnv{nxxrf){(*rv0c^:}xYLQQQ0QLCCQqhkbbbbbbbbbbbbbbbbbbbbbbbddddddbbbQU*$$@ow0(\?\?|\\)-;li~~_-\?]]-:",
++	"  \"Q0*dvf0Q0C|nunf*((t|]1{[1(dx    \"i[(tnzQdaaaaaaahhhhhhkkkkkkkkkkkbddddbkhkpmJz{-\\r(]!III;,,,;llllI;:,^.,",
++	"   (#jXz*wqCUc\\\\/tr\\{}1JJJU*(ubl        .`\"I-|fuzYJQ0OZmmwwqqqqwmmZZwbbbdwLcf1-~lI;,::;;;;;:::,,,,\"\"^^`' \"!",
++	"   'qZfXuXmCZZxjft/\\|{CMzjpk\\\\dc      \"_'    :~_})(||||||||||\\/*trvYQLvt{+lIIIIIIIII;;:::,,,,,,,,,,\"^'.  I",
++	"    |%uQJndbqO0QJrjf/[wkz0cBx)zai     /i     `|jjffffffffjxnnuzUCUu\\]iIIIlllI;;:::::,,,\"\"^`````''`````^^'';",
++	"    '#bvwYZpmwmznt*t(Y$x*j(w%n\\hX     }lI,`  `|rzYXvvczXXXXYJQYf}~lllllI;::;;;:,\"^`'.                ...`^-+",
++	"     r$0k0Yhohp0zvrtU$m{*\\*)a$XzMl   l-iIlllI:`^l]fUQCYUUCmZc)~li!lI;:,::;,\"^'         .'`^^`''''         !\?",
++	"     ^mu}]_+~upZ00vn@8Wn|**(w$$X*J   .`'\",,:;Il\"`^'\"]Jhbhbn_I!!\"^,::;:,\"`.       .`^,:;;;:\"`;i; .`. ..  '\"~'",
++	"     .+_i!lI  0pQLXuvfL$Zzvhoz#&L@+\"iI'     .\" \"!.;;' }mcl,ll, ;; \"^'       '`'`,,;I;;;;,\?XCLQX(](}' .\". ^",
++	"     \?[Ill:\",\"!!i1LwLJLbdZdBLvxYX%Q__;:\" .'    f|  \"I;  `I;^` ^n\?      '^\",::`^,,I,\":::;l[vhZX*\\\\*f{,\" :\"",
++	"     ]Iil;~++~ll; _hwmOzzcvvUYcvXw$];I;,.`:;, ,x~    \"I\"I^    _n; .`\",:::::,`'\"',';~l;I\"/pm0U:'^^\"i\\//i :l",
++	"     ~~lli!lllI,` u$8MhqOLCUczzYJL$b,I;` .I:I _x: ,:::;;::::; ]x, ,;::::::,^    .-\?I;;;:!~1QLf~,^`^(t}\"' \"i",
++	"      ~!lllll;\"^^^:+fYOhMWWModm0Q0d$1\";  ,;:I {f. ;;;;;;;;;;; ]/\" ,:::::::^^   '{!`\",,:;;:\\LQYzujtxxrti ' ,~",
++	"       lillIIIIlII^     1f(fJwaM8%8$p.\"  I:;',j|\" ;;;;;;;;;I'\"nj[ ^;:::;,^^^'  l,^;lll;\"^' ^;'\"|uc(;\?}:''' ;!",
++	"        ^;llII;;;;\"\"^\" `(\\` ''\",-\\rv-'  \";:I +f\\! ;;IIII;;;;\" I!' ,::;;\"'   'i}(/jruczzcnf|\?;`   ^'  .`^`.' ~,",
++	"          .\";;;;;:,^\"  \?*t'^:,,' .   '  ;:::: .^ ,lIIllIIII;I  . ,;:;^ ^I+\?[{1}-~I,^''\"i[\\rvzn*\?,  ^^`''``. `-",
++	"          `^ '^\"\"^^`  ~|*l ,\"\"\"\"  :`   \":;;;I^^,^!iii~~~~~~~~~!l!!i!'~*rf*|1{}}{{{}[\?~;.  :+1funr(:  ^^^``'. ~,",
++	"          )I         _(\\i ^\"\"\",`  '\"'  IIl~_-\?-\?[}1)||||\\|||(||(11[\"fc\\{}++][[[[]]]\?\?\?\?\?l'  :~[tjjr[  .'``.. I!",
++	"         '/,      'l}({, ^\"\"\"\"\"  '`,^.~__----\?]]\?][}[}{{1((|/tttfj:fr\?}]I]1}[}]-\?\?\?--___-l\"  \"i~\\t*f|    '.  I!",
++	"          -|l``,l\?{)[I  \"\"\"\"\"\"^`:;Il:l-___-+~i!!i!lli-_+illii!I!~I'|-}+^}1][[~l~----__+~!:,\". :~i|*\\*)       +,",
++	"           :-][[[-!\"  ^,,:;;;;;!i~+_--+_++\?*nLCvfxcY$$$$$cf(1*uf(]\" ,, -{-\?_\"I-\?--_+III;:,,^'  ii-/\\|\\\"     \"i",
++	"               .'  '\",::Il!~++--_+~!ll!IIi\?Z$$$$$Wabpmwph#%$$$$$b1i,`' I~+l ,\?_+~!;' ````'..'. ;~i1){{;    `;",
++	"                 `^I!~+_\?]\?-_~!lIIIlliiQ@@@$$$L\?+!ll!llllli-r$$$$BB%f!\"     '^^^.      `\"\"\"    i~~}}}{.",
++	"                  jOOXj(]+!III;IIIllli+xJJQB$$$qUuj*()(\\tvLb$$$$#LJU{!!I,\"\"\"'   .^;!i~ilI,:.  'l!\?11{,",
++	"              \"-+ lI_[(/t**\\({[-+ilI;;I::I\\h$$$$M8%$$$$$$$BMaB$$q1I;l!I;;;:;!+\?}}[\?~;^    .^|QJ~i+lI",
++	"           (r\\zaY_l^'     ',I~-[{)()))}]\?__-\?}~;;l~\?LwmmC-ill~]-+~ilIIl~-[1)}\?~;^     `;+{\\frtt}]\?",
++	"          `-lIli\?}][{1{[\?+l:^.    .`,!+]{)|\\|((1}]_~;:::;~+++~!l!~\?}|**|}_I^     ^I+[1)1{\?+l,'   \"",
++	"          '`\"~:.   '`'\"Ii-][}{1{]-~I\"'     `,l+]1\\tjrrjt\\){[]}\\jnnr|]!^    .,!\?{((1]+l,`.     !/l",
++	"           .p8} rm(.^+I`    ^^^;!_]}{11{}\?+!:^.    .\"I+}|fuYUXr)~\"    `;+[)||)]+l\"`       lu( +Q(",
++	"           ^zv^ Lb- r%U `JJ_ \"l,`   .\":I!+]1)(((1}\?~I\"'    `l`   \"l-{|/\\([+l,^'   .`\" ^vC`'uf ^*[",
++	"           'UJ, zYI /C] lbm; Y%z.`cu_..^``'  `;!+]{)|*tt/||1{{\\tjjt|}_l,^`'   .;_ ^umi (u, \\t ,t_",
++	"            :!  |uI tm( IQn` nL- lhb~ \\W0\" |*+'   `^'`:~])rYmwCf}i:^'.'    if- *q- -ri 1v, )\?",
++	"                    `_: ,vx' cm} IJn^ |O/ ^h#{ )hLI +{~\"'^\"I}/~\"`'''`. iXf ~Ox lx- ]v~ _-",
++	"                             ;}; ;Xz, /w* ^Uv; tpu  pBz  \"^`\"I ''' im0 `zu `t* +z_ ;l",
++	"                                   '  I\\_ ^YJl tmt  XU-  `^^;~''.  'fv` tr \"f{ '\"",
++	"                                            \"  ~j{  XO}     ',     'tc` 1-",
++	"                                                    ^!`             _!",
++};
++
++static const char * const pc_art_small[] = {
++	"                                         :1{]i.        `,\".",
++	"                                        *v|}1/\\}I   `l-\?+I::",
++	"                                      ,ct+_\?-_-][\?\?--+~;\"\"^.,",
++	"                                      [_!]}}[\?+!;:::;II\"\"\"\"  \"l\\XYr{,",
++	"                               .l{rUwa#&BB%&WobwLv*}i:^    lrb@WLcUQL|",
++	"                          ;}uZ#$$$$$$$$$$$$@8WWWM##apmLvt1Xa*kt~)vUJLw{",
++	"                     :1uZ#$$$$$$$$$$$@%W#akdkbX|\?\?)zbbbkhhkbL^ *zcYCQZ\\",
++	"                   \\C0QJzunncUOda%BWohbddddhJl;]|\\};]bddpdddqJ(,+rYUJx\"",
++	"                 \"Qf!,\"\",,;:,:!tJUObbbbkkkbhcchaaaak0ddddddddbhZf{1{+",
++	"                 qJ  'I;;I\"   ^\\LXzLhkkkbkkbhhbdddpdkbddddddddpbhmt:",
++	"                ]*Uu_^^,,^'^~|zCYXXvOhbkkkbbbdbbbdbbbbddbbdbbdppqpa*0[",
++	"                ]oYQLzfi,|rXLQCYYXXvYhbbkkbbbbbbbbbbbbbddddk#8WohmYfvmYi",
++	"                'qZUCLZ*`OQLJJJUYYXzJkbkkkkbbbbbbbbbbbbbdbbdpa8B@BaX- :_.",
++	",f/]!\"           ~hQUJJU`jZLCJUJUUYzmkbkkkkkbbbbbbbbbbbbbbbkokdbh*8MkQI",
++	"iZjzvnrt\\}+;'     lmmJUQ+ tXJCCUUUX0hbkkkkbkbbbbbbbbbbbbkbdda&%8obqdO0q-",
++	" ucvUYzXcvunxt\\1_I \"t0C(}r{-[1|fXYZhkkbkkkbbbbbbbbbbbbbdbWWappdh@$%bQxtn.  '",
++	" _Z*z*JYXzU\\*fjrjxnx\\_|XOZZ0CYYJ0dhbbbbbbbbbbbbbbbbddddbkq#$@*dcfUwC1}--i\";\?-",
++	"  LzQnU0C*jrjt\\/[1({XU  ^i[|fvLphhhhhahhhhhhhhhhbbbkkkbqQn}jc*[+;,,,;;lIl!I,^",
++	"  {pnnzwJU**t*1{JJUX1m)     ' .\"\?(txvzXYYUUUUYULZdwQzf)-il;\"\"\",:;;:::,\"^`. :",
++	"   mJUumwZUYrf\\\\#YY#fxZ    ];   `(//\\\\\\\\\\/*txvcnf(-!I:;;;;;;;:,\"^^^^^^^^``'\".",
++	"   (WCZZadZcft|bQ**Uo*w)   [l,^ ^(rzYXczzYLLc/]iI;;;II;:,^'.             '',\?",
++	"    bQufv0pLUfq$u)\\}M$Cw  `I:;IlI\"^l[nmwqZr[!,;I;;:,^'      '^^,^'^`       ,i",
++	"    --lI.'QQQXUz*Ouwphha/`I.   .^`l'\"^+Cv~::'I'`^.     .'^:;;;;:\\vYn]{_  ' `",
++	"   ,\?llIl;!!~J0J0OLbCxcZo+!;`.`' ~\\ '\"` ^\"` \"r    '^,:,^\",\";;;:(Cdu[[{\\\?!^,",
++	"   \"+lliiiI\" Q%owLUzccvXBx^I..;I |\? ^^;;;\"^ i* `:;;;;,.. ^+~II:|nOj,' lf(^ I.",
++	"    IilllI,\",~|uJpkaakdq*$l, `;: t; I;;;;;l'\?/ ^;::;,\"'  i,'^^\".~zvrnrft\\\" .l",
++	"     \"lllIII;    }1I1fv0d#+  ;I'~xi I;;;;;;.]1'^;;:^.  '~][(\\|1]i,  ~1!\"l^' '!",
++	"       ',;;;:,, ,t\? `'  ^ . `;:,.;.^IIII;;I\"  .;;`^;~+-1{]-+~+]\\rnf{;  ''``` ,;",
++	"       :' '^`' ^((.^,:\" `'  :;I!;:I+-\?\?\?\?\?\?-_~++:[**(11}[[]-+l^ 'i(xn*~ .^^`..i",
++	"       (`    .i(]''\"\"\"  ', :~+-\?][}}{}{1(\\/tttf_/t{+_][}\?\?\?\?\?\?]i' `~1fj{  .'  i",
++	"       ~]::I-{]: `\"\"\"^`:Ill----~~ili~1*\\}lll!~~:{-l+{}\?!~---_+~l;^ \"i{/t}    .i",
++	"        `IliI` .,:;l!i+++++iI;]w$$hppB$$Bwwd#p|^ ` ]\?!\"+\?-+I\",\"^^`' i~(().   :",
++	"             ;++~~+++~illll+0ba$$Zt)]+i~-(r%$$*kJl''^  :\"`   .^\"\"   ~+}{[",
++	"            .fXut(}\?+ilI;II~juZ$$@wQCCCQZwh$$$Outil,^^``\";l~iI,`` i+l+}\?`",
++	"        -]xU!\"^\";li+-\?][[]]-il{zLvfxcW$$#uftzu],,Il~-]]\?_l,' .`;_(Xv\?-'",
++	"       ^_;_\?~+-_~iiI:,\"^\",Ii+\?]\?\?]]\?_+~iIIII;!-1((1\?i:' .^;~\?][]+;^' ^",
++	"        lv;'\?, ^,:\"I+~_-\?_ilI,\"\",;l~\?{(\\tfrrxf(\?I^.'\"l_[{{-!,^  .l _r",
++	"        1p')a^-wl`r+ I;^'^l!l_]]\?--~l:,\"\";+\?,'`,i\?{)1\?i;`  ^` \\['YI:x\"",
++	"        +u }J }Z.ia_'kj nz':},.^,;:i]]{)(|*tjf*([+I. .' I( )z |* tI`\?",
++	"           .l I* IJ:^Z] LX /k\"lp[ t{ ,l;;+(Xj+,`   \?+ X]\"J^Ix -\? \"",
++	"                     \?; */ (C _pI`hj Jp\" ^';` ' )U /u f{ f`^I",
++	"                           .I \"*^`U[ Xz  .'I^   +X._( ~\"",
++	"                                  .  ~]         :}",
++};

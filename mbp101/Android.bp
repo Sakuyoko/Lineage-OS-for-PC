@@ -1,0 +1,36 @@
+// Copyright (C) 2026 The LineageOS Project
+// SPDX-License-Identifier: Apache-2.0
+
+cc_binary {
+    name: "pc-mbp101-smc",
+    vendor: true,
+    srcs: ["pc_mbp101_smc.c"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+}
+
+cc_binary {
+    name: "pc-mbp101-mixer",
+    vendor: true,
+    srcs: ["pc_mbp101_mixer.c"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+}
+
+sh_binary {
+    name: "pc-mbp101.sh",
+    src: "pc-mbp101.sh",
+    vendor: true,
+}
+
+sh_binary {
+    name: "pc-mbp101-ota-persist.sh",
+    src: "pc-mbp101-ota-persist.sh",
+    vendor: true,
+}
